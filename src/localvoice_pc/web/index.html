@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocalVoice PC</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Single-line Translucent Frosted Header (Apple HIG Toolbar + Segmented Navigation) -->
+    <header class="top-header">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">
+          <img src="logo.png" width="26" height="26" alt="LocalVoice" style="border-radius:7px;display:block;" />
+        </div>
+        <h1 class="brand-title">LocalVoice</h1>
+      </div>
+
+      <!-- Centered macOS-style Segmented Tab Control -->
+      <nav class="tab-dock" role="tablist" aria-label="Main sections">
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="console" id="tabBtnConsole">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+            <line x1="12" y1="19" x2="12" y2="23"></line>
+            <line x1="8" y1="23" x2="16" y2="23"></line>
+          </svg>
+          <span data-i18n="tabs.console">语音</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="models" id="tabBtnModels">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+            <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+            <line x1="12" y1="22.08" x2="12" y2="12"></line>
+          </svg>
+          <span data-i18n="tabs.models">本地模型</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="api" id="tabBtnApi">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+          </svg>
+          <span data-i18n="tabs.api">API 接口</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="settings" id="tabBtnSettings">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09c-.658.003-1.25.396-1.51 1z"></path>
+          </svg>
+          <span data-i18n="tabs.settings">设置</span>
+        </button>
+      </nav>
+
+      <!-- Right Utility Controls: UI Mode + Privacy Firewall Pill + Theme + Lang -->
+      <div class="header-right">
+        <div class="segmented-control ui-mode-switch" id="uiModeSwitch" role="radiogroup" aria-label="Interface Mode">
+          <button type="button" class="seg-btn active" data-ui-mode="simple" data-i18n="mode.simple">简易模式</button>
+          <button type="button" class="seg-btn" data-ui-mode="pro" data-i18n="mode.pro">专业模式</button>
+        </div>
+
+        <div class="privacy-firewall" role="radiogroup" aria-label="Privacy Firewall">
+          <button type="button" class="fw-btn" data-privacy="STRICT_LOCAL" role="radio" aria-checked="true" data-i18n-title="privacy.strict.desc">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <span data-i18n="privacy.strict.short">纯本机</span>
+          </button>
+          <button type="button" class="fw-btn" data-privacy="LAN_ONLY" role="radio" aria-checked="false" data-i18n-title="privacy.lan.desc">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            </svg>
+            <span data-i18n="privacy.lan.short">局域网</span>
+          </button>
+          <button type="button" class="fw-btn" data-privacy="CUSTOM_API" role="radio" aria-checked="false" data-i18n-title="privacy.custom.desc">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="2" y1="12" x2="22" y2="12"></line>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+            </svg>
+            <span data-i18n="privacy.custom.short">API</span>
+          </button>
+        </div>
+
+        <div class="header-actions">
+          <span class="ws-indicator" id="wsStatusPill" title="WebSocket">
+            <span class="status-dot" id="wsStatusDot"></span>
+            <span class="sr-only" id="wsStatusText" data-i18n="ws.connecting">连接中</span>
+          </span>
+          <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="Toggle theme" data-i18n-title="header.theme">
+            <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+            <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="5"></circle>
+              <line x1="12" y1="1" x2="12" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="23"></line>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+              <line x1="1" y1="12" x2="3" y2="12"></line>
+              <line x1="21" y1="12" x2="23" y2="12"></line>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            </svg>
+          </button>
+          <button type="button" class="lang-btn" id="langToggleBtn" aria-label="Switch language">
+            <span id="langLabel">EN</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- ==================== TAB 1: VOICE CONSOLE ==================== -->
+      <section class="tab-panel active" id="panel-console" role="tabpanel" aria-labelledby="tabBtnConsole">
+        <!-- Simple Mode 2-card Preset Picker (shown only in simple mode) -->
+        <div class="simple-mode-picker hidden" id="simpleModePicker">
+          <button type="button" class="simple-card" data-preset="streaming" id="simpleCardStreaming">
+            <div class="simple-card-head">
+              <span class="simple-card-title" data-i18n="simple.streamTitle">精简流式</span>
+              <span class="badge badge-cyan" id="simpleStreamStatus">通用免显卡</span>
+            </div>
+            <p class="simple-card-desc" data-i18n="simple.streamDesc">边说边出字，停顿自动上屏，无需显卡与任何参数设置。</p>
+            <div class="simple-card-progress hidden" id="simpleStreamProgress">
+              <div class="progress-track"><div class="progress-fill" id="simpleStreamFill"></div></div>
+              <span class="tabular" id="simpleStreamPct">0%</span>
+            </div>
+          </button>
+          <button type="button" class="simple-card" data-preset="accurate" id="simpleCardAccurate">
+            <div class="simple-card-head">
+              <span class="simple-card-title" data-i18n="simple.accTitle">精确模式</span>
+              <span class="badge badge-emerald" id="simpleAccStatus">Vulkan 加速</span>
+            </div>
+            <p class="simple-card-desc" data-i18n="simple.accDesc">大模型高精度识别，停顿自动上屏，适合专业术语与长句。</p>
+          </button>
+        </div>
+
+        <div class="console-grid">
+          <!-- Studio Orb Stage -->
+          <div class="surface-card orb-stage-card">
+            <div class="stage-meta-row">
+              <div class="active-engines-line">
+                <select class="quick-model-select" id="consoleAsrSelect" aria-label="Switch ASR model"></select>
+                <span class="meta-sep" aria-hidden="true">·</span>
+                <select class="quick-model-select" id="consoleLlmSelect" aria-label="Switch LLM polish model"></select>
+              </div>
+              <span class="hotkey-cap" id="consoleHotkeyBadge" title="Global Hotkey">
+                <span id="consoleHotkeyText">Right Alt</span>
+              </span>
+            </div>
+
+            <div class="orb-wrap">
+              <canvas id="prismOrbCanvas" width="320" height="320" role="button" tabindex="0" aria-label="Voice Control Orb"></canvas>
+              <div class="orb-state-caption" id="orbStateCaption" data-i18n="orb.idle">就绪 · 轻按快捷键或点击开始</div>
+              <div class="live-partial-bar hidden" id="livePartialBar" aria-live="polite">
+                <span class="live-dot"></span>
+                <span id="livePartialText"></span>
+              </div>
+            </div>
+
+            <div class="waveform-bars" id="waveformBars" aria-hidden="true"></div>
+
+            <div class="console-controls">
+              <button type="button" class="btn btn-primary btn-record" id="recordActionBtn">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                </svg>
+                <span id="recordBtnLabel" data-i18n="console.startRecord">开始录音</span>
+              </button>
+              <button type="button" class="btn btn-tonal" id="cancelRecordBtn" disabled>
+                <span data-i18n="console.cancel">取消</span>
+              </button>
+              <label class="inline-switch-control" for="consoleAutoPasteSwitch">
+                <span data-i18n="console.autoPaste">自动粘贴</span>
+                <input type="checkbox" id="consoleAutoPasteSwitch" class="apple-switch" />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
+              <label class="inline-switch-control" for="consoleAutoVadSwitch">
+                <span data-i18n="console.autoVad">停顿自动结束</span>
+                <input type="checkbox" id="consoleAutoVadSwitch" class="apple-switch" />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
+              <label class="inline-switch-control" for="consoleContinuousSwitch">
+                <span data-i18n="console.continuous">连续通话</span>
+                <input type="checkbox" id="consoleContinuousSwitch" class="apple-switch" />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="polish-mode-section">
+              <div class="chip-group" id="polishModeChips" role="radiogroup" aria-label="Polish mode">
+                <button type="button" class="chip" data-polish="RAW" data-i18n="polish.RAW">原文直出</button>
+                <button type="button" class="chip active" data-polish="CLEAN" data-i18n="polish.CLEAN">口语精简</button>
+                <button type="button" class="chip" data-polish="FORMAL" data-i18n="polish.FORMAL">书面正式</button>
+                <button type="button" class="chip" data-polish="TRANSLATE_EN" data-i18n="polish.TRANSLATE_EN">译为英文</button>
+                <button type="button" class="chip" data-polish="CUSTOM" data-i18n="polish.CUSTOM">自定义指令</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Transcript Sheet -->
+          <div class="surface-card sandbox-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title" data-i18n="sandbox.title">识别与润色</h2>
+                <p class="card-sub" data-i18n="sandbox.sub">对比原始转写与润色结果</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="copyFinalBtn">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span data-i18n="common.copy">复制结果</span>
+              </button>
+            </div>
+
+            <div class="telemetry-row">
+              <div class="metric-item">
+                <span class="metric-label" data-i18n="sandbox.asrMs">ASR 耗时</span>
+                <span class="metric-value tabular" id="metricAsrMs">— ms</span>
+              </div>
+              <div class="metric-divider" aria-hidden="true"></div>
+              <div class="metric-item">
+                <span class="metric-label" data-i18n="sandbox.polishMs">润色耗时</span>
+                <span class="metric-value tabular" id="metricPolishMs">— ms</span>
+              </div>
+              <div class="metric-divider" aria-hidden="true"></div>
+              <div class="metric-item">
+                <span class="metric-label" data-i18n="sandbox.scope">出口范围</span>
+                <span class="badge badge-emerald" id="metricScopeBadge">LOCAL</span>
+              </div>
+            </div>
+
+            <div class="warning-banner hidden" id="sandboxWarning"></div>
+
+            <div class="sandbox-box final-box">
+              <div class="sandbox-box-header">
+                <span class="sandbox-label" data-i18n="sandbox.final">最终文本</span>
+                <span class="sandbox-char-count tabular" id="finalCharCount">0</span>
+              </div>
+              <div class="sandbox-text" id="finalTextOutput" data-i18n-empty="sandbox.emptyFinal"></div>
+            </div>
+
+            <div class="sandbox-box raw-box">
+              <div class="sandbox-box-header">
+                <span class="sandbox-label" data-i18n="sandbox.raw">原始转写</span>
+                <button type="button" class="text-link-btn" id="copyRawBtn" data-i18n="common.copyRaw">复制原文</button>
+              </div>
+              <div class="sandbox-text raw-text" id="rawTextOutput" data-i18n-empty="sandbox.emptyRaw"></div>
+            </div>
+
+            <div class="quick-tips">
+              <p class="tip-line" data-i18n="sandbox.tip1">纯本机模式下仍可使用 127.0.0.1 的 Ollama / Gemma 4 润色，音频与文本永不离开本机。</p>
+              <p class="tip-line" data-i18n="sandbox.tip2">可在任意输入框按下全局热键进行语音输入，停止后自动粘贴并恢复原剪贴板。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: LOCAL MODELS (ASR + OLLAMA) ==================== -->
+      <section class="tab-panel" id="panel-models" role="tabpanel" aria-labelledby="tabBtnModels">
+        <div class="section-header-row" style="margin-top: 0;">
+          <div>
+            <h2 class="section-title" data-i18n="asr.title">语音识别模型 (ASR)</h2>
+            <p class="section-sub" data-i18n="asr.sub">全本地 sherpa-onnx / Vulkan 推理，及 RTX 5090 高显存旗舰模型直达下载入口</p>
+          </div>
+          <span class="meta-active-text" id="activeAsrHeaderBadge">—</span>
+        </div>
+
+        <div class="asr-cards-grid" id="asrModelsGrid" style="margin-bottom: 20px;"></div>
+
+        <div class="surface-card gemma-hero-card">
+          <div class="card-header">
+            <div class="gemma-title-block">
+              <h2 class="card-title" data-i18n="gemma.title">本地润色模型（Ollama · Gemma 4）</h2>
+              <p class="card-sub" data-i18n="gemma.sub">一键安装桌面组件并下载本地润色大模型，纯本机私有运行</p>
+            </div>
+            <div class="header-right-cluster">
+              <div class="ollama-status-pill" id="ollamaStatusPill">
+                <span class="status-dot" id="ollamaStatusDot"></span>
+                <span id="ollamaStatusText" data-i18n="gemma.checking">检测 Ollama 中...</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="refreshOllamaBtn">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="23 4 23 10 17 10"></polyline>
+                  <polyline points="1 20 1 14 7 14"></polyline>
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                </svg>
+                <span data-i18n="common.refresh">刷新</span>
+              </button>
+              <label class="inline-switch-control" for="llmEnabledSwitch">
+                <span data-i18n="gemma.enable">启用润色</span>
+                <input type="checkbox" id="llmEnabledSwitch" class="apple-switch" />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="advisor-banner" id="hardwareAdvisorBanner">
+            <div class="advisor-body">
+              <div class="advisor-headline" id="hardwareSummaryText">—</div>
+              <div class="advisor-detail" id="hardwareAdviceText">—</div>
+            </div>
+            <div class="advisor-models-list" id="ollamaModelsChips"></div>
+          </div>
+
+          <div class="setup-commands-box" id="ollamaSetupBox">
+            <div class="setup-box-header">
+              <span data-i18n="gemma.setupTitle">桌面组件与 Gemma 4 下载管理</span>
+              <span class="badge badge-amber" id="ollamaSetupBadge" data-i18n="gemma.notReady">未检测到就绪模型</span>
+            </div>
+            <div class="cmd-grid">
+              <div class="cmd-row comp-row" data-comp="ollama">
+                <div class="comp-info">
+                  <div class="comp-title-line">
+                    <span class="comp-name" data-i18n="comp.ollamaTitle">Ollama 推理引擎</span>
+                    <span class="badge badge-muted" id="compBadgeOllama">检测中</span>
+                  </div>
+                  <code class="mono-code">winget install Ollama.Ollama</code>
+                </div>
+                <div class="cmd-actions">
+                  <button type="button" class="btn btn-primary btn-xs" id="installOllamaBtn" data-i18n="comp.install">一键安装</button>
+                  <button type="button" class="btn btn-secondary btn-xs hidden" id="startOllamaBtn" data-i18n="comp.start">启动服务</button>
+                  <button type="button" class="btn btn-ghost btn-xs copy-cmd-btn" data-cmd="winget install Ollama.Ollama" data-i18n="common.copyShort">复制</button>
+                </div>
+                <div class="progress-wrap comp-progress hidden" id="compProgOllama">
+                  <div class="progress-track"><div class="progress-fill" id="compFillOllama"></div></div>
+                  <div class="progress-meta"><span id="compMsgOllama"></span><span class="tabular" id="compPctOllama">0%</span></div>
+                </div>
+              </div>
+
+              <div class="cmd-row comp-row" data-comp="gemma4:e2b">
+                <div class="comp-info">
+                  <div class="comp-title-line">
+                    <span class="comp-name" data-i18n="comp.e2bTitle">Gemma 4 E2B（推荐极速 · 4.6 GB）</span>
+                    <span class="badge badge-muted" id="compBadgeE2b">检测中</span>
+                  </div>
+                  <code class="mono-code">ollama pull gemma4:e2b</code>
+                </div>
+                <div class="cmd-actions">
+                  <button type="button" class="btn btn-secondary btn-xs use-local-llm-btn" id="useE2bBtn" data-model="gemma4:e2b" data-preset="gemma4_e2b" data-i18n="asr.setActive">设为默认</button>
+                  <button type="button" class="btn btn-primary btn-xs ollama-pull-btn" data-model="gemma4:e2b" id="pullE2bBtn">下载模型</button>
+                  <button type="button" class="btn btn-danger-ghost btn-xs ollama-del-btn" data-model="gemma4:e2b" id="delE2bBtn" data-i18n="asr.delete">删除</button>
+                  <button type="button" class="btn btn-ghost btn-xs copy-cmd-btn" data-cmd="ollama pull gemma4:e2b" data-i18n="common.copyShort">复制</button>
+                </div>
+                <div class="progress-wrap comp-progress hidden" id="compProgE2b">
+                  <div class="progress-track"><div class="progress-fill" id="compFillE2b"></div></div>
+                  <div class="progress-meta"><span id="compMsgE2b"></span><span class="tabular" id="compPctE2b">0%</span></div>
+                </div>
+              </div>
+
+              <div class="cmd-row comp-row" data-comp="gemma4:e4b">
+                <div class="comp-info">
+                  <div class="comp-title-line">
+                    <span class="comp-name" data-i18n="comp.e4bTitle">Gemma 4 E4B（高质推荐 · 32 GB 内存适用）</span>
+                    <span class="badge badge-muted" id="compBadgeE4b">检测中</span>
+                  </div>
+                  <code class="mono-code">ollama pull gemma4:e4b</code>
+                </div>
+                <div class="cmd-actions">
+                  <button type="button" class="btn btn-secondary btn-xs use-local-llm-btn" id="useE4bBtn" data-model="gemma4:e4b" data-preset="gemma4_e4b" data-i18n="asr.setActive">设为默认</button>
+                  <button type="button" class="btn btn-secondary btn-xs ollama-pull-btn" data-model="gemma4:e4b" id="pullE4bBtn">下载模型</button>
+                  <button type="button" class="btn btn-danger-ghost btn-xs ollama-del-btn" data-model="gemma4:e4b" id="delE4bBtn" data-i18n="asr.delete">删除</button>
+                  <button type="button" class="btn btn-ghost btn-xs copy-cmd-btn" data-cmd="ollama pull gemma4:e4b" data-i18n="common.copyShort">复制</button>
+                </div>
+                <div class="progress-wrap comp-progress hidden" id="compProgE4b">
+                  <div class="progress-track"><div class="progress-fill" id="compFillE4b"></div></div>
+                  <div class="progress-meta"><span id="compMsgE4b"></span><span class="tabular" id="compPctE4b">0%</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: API PROVIDERS DIRECTORY ==================== -->
+      <section class="tab-panel" id="panel-api" role="tabpanel" aria-labelledby="tabBtnApi">
+        <div class="surface-card gemma-hero-card">
+          <div class="card-header">
+            <div class="gemma-title-block">
+              <h2 class="card-title" data-i18n="api.title">API 接口列表与连接管理</h2>
+              <p class="card-sub" data-i18n="api.sub">点击任意服务商一键填入接口与模型，API Key 通过 Windows DPAPI 加密存储</p>
+            </div>
+          </div>
+
+          <div class="preset-section" style="margin-top: 0;">
+            <span class="field-section-label" data-i18n="gemma.presets">服务商与接口目录</span>
+            <div class="preset-grid" id="llmPresetChips"></div>
+          </div>
+
+          <div class="llm-form-grid">
+            <div class="form-field">
+              <label for="llmBaseUrl" data-i18n="gemma.baseUrl">Base URL 接口地址</label>
+              <input type="text" id="llmBaseUrl" class="input-field" placeholder="http://127.0.0.1:11434/v1" autocomplete="off" />
+            </div>
+            <div class="form-field">
+              <label for="llmModel" data-i18n="gemma.model">模型名称</label>
+              <input type="text" id="llmModel" class="input-field" placeholder="gemma4:e2b" autocomplete="off" />
+            </div>
+            <div class="form-field form-field-wide">
+              <div class="label-with-meta">
+                <label for="llmApiKey" data-i18n="gemma.apiKey">API Key（本地 Ollama 可留空，仅 DPAPI 加密存储）</label>
+                <span class="mask-hint tabular" id="llmKeyMaskHint"></span>
+              </div>
+              <div class="key-input-row">
+                <input type="password" id="llmApiKey" class="input-field" autocomplete="new-password" data-i18n-placeholder="gemma.apiKeyPlaceholder" />
+                <button type="button" class="btn btn-secondary btn-sm" id="clearApiKeyBtn" data-i18n="gemma.clearKey">清除密钥</button>
+              </div>
+            </div>
+            <div class="form-field form-field-wide">
+              <label for="llmCustomPrompt" data-i18n="gemma.customPrompt">自定义润色指令（CUSTOM 模式生效）</label>
+              <textarea id="llmCustomPrompt" class="input-field textarea-field" rows="2" data-i18n-placeholder="gemma.customPromptPlaceholder"></textarea>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn-primary" id="saveLlmConfigBtn">
+              <span data-i18n="common.save">保存配置</span>
+            </button>
+            <button type="button" class="btn btn-secondary" id="testLlmBtn">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+              </svg>
+              <span id="testLlmBtnLabel" data-i18n="gemma.testBtn">连接与 tok/s 测速</span>
+            </button>
+            <span class="save-hint" id="llmSaveHint"></span>
+          </div>
+
+          <div class="benchmark-card hidden" id="llmBenchmarkCard">
+            <div class="benchmark-header">
+              <div class="benchmark-status">
+                <span class="badge" id="benchStatusBadge">OK</span>
+                <span class="tabular bench-http" id="benchHttpCode">HTTP 200</span>
+                <span class="badge badge-cyan" id="benchScopeBadge">LOCAL</span>
+              </div>
+              <span class="bench-models tabular" id="benchModelsText">—</span>
+            </div>
+            <div class="benchmark-metrics">
+              <div class="bench-metric">
+                <span class="metric-label" data-i18n="bench.latency">总耗时</span>
+                <span class="metric-value tabular" id="benchLatency">— ms</span>
+              </div>
+              <div class="bench-metric">
+                <span class="metric-label" data-i18n="bench.speed">推理速度</span>
+                <span class="metric-value tabular" id="benchTokPerSec">— tok/s</span>
+              </div>
+            </div>
+            <div class="bench-error hidden" id="benchErrorText"></div>
+            <div class="bench-samples" id="benchSamplesBlock">
+              <div class="bench-sample-item">
+                <span class="sample-label" data-i18n="bench.input">测试输入</span>
+                <p id="benchSampleInput">—</p>
+              </div>
+              <div class="bench-sample-item">
+                <span class="sample-label" data-i18n="bench.output">模型输出</span>
+                <p id="benchSampleOutput">—</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: SETTINGS & HISTORY ==================== -->
+      <section class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tabBtnSettings">
+        <div class="settings-grid">
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title" data-i18n="settings.title">交互与快捷键</h2>
+                <p class="card-sub" data-i18n="settings.sub">配置全局热键、触发方式与提示音</p>
+              </div>
+            </div>
+
+            <div class="settings-list">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.hotkey">全局热键</div>
+                  <div class="setting-desc" data-i18n="settings.hotkeyDesc">在任意窗口触发语音识别输入</div>
+                </div>
+                <select id="settingHotkey" class="input-field select-field">
+                  <option value="right_alt">Right Alt</option>
+                  <option value="f9">F9</option>
+                  <option value="ctrl+shift+space">Ctrl + Shift + Space</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.captureMode">触发模式</div>
+                  <div class="setting-desc" data-i18n="settings.captureModeDesc">按住说话松开识别，或轻按切换开始与停止</div>
+                </div>
+                <div class="segmented-control" id="settingCaptureMode">
+                  <button type="button" class="seg-btn" data-mode="hold" data-i18n="settings.hold">按住说话</button>
+                  <button type="button" class="seg-btn active" data-mode="toggle" data-i18n="settings.toggle">点击切换</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.soundCues">柔光和弦提示音</div>
+                  <div class="setting-desc" data-i18n="settings.soundCuesDesc">开始、停止与取消时播放低频和弦</div>
+                </div>
+                <label class="switch-wrap" for="settingSoundCues">
+                  <input type="checkbox" id="settingSoundCues" class="apple-switch" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.autoPaste">自动粘贴至当前窗口</div>
+                  <div class="setting-desc" data-i18n="settings.autoPasteDesc">通过 SendInput 粘贴并恢复原剪贴板</div>
+                </div>
+                <label class="switch-wrap" for="settingAutoPaste">
+                  <input type="checkbox" id="settingAutoPaste" class="apple-switch" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.autoVad">自动静音断句（说完自动上屏）</div>
+                  <div class="setting-desc" data-i18n="settings.autoVadDesc">检测到说话后停顿指定时长自动停止并粘贴，无需再按第二下快捷键</div>
+                </div>
+                <label class="switch-wrap" for="settingAutoVad">
+                  <input type="checkbox" id="settingAutoVad" class="apple-switch" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.vadContinuous">连续分句听写</div>
+                  <div class="setting-desc" data-i18n="settings.vadContinuousDesc">每说完一句自动上屏后继续聆听下一句（再按快捷键退出）</div>
+                </div>
+                <label class="switch-wrap" for="settingVadContinuous">
+                  <input type="checkbox" id="settingVadContinuous" class="apple-switch" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.vadSilence">停顿判定时长 (ms)</div>
+                  <div class="setting-desc" data-i18n="settings.vadSilenceDesc">范围 500–4000，默认 1800ms</div>
+                </div>
+                <input type="number" id="settingVadSilenceMs" class="input-field" style="width:110px;text-align:right;" min="500" max="4000" step="100" />
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.vadThreshold">静音检测灵敏度阈值</div>
+                  <div class="setting-desc" data-i18n="settings.vadThresholdDesc">范围 0.003–0.12，默认 0.008（环境吵可调高，麦小声可调低）</div>
+                </div>
+                <input type="number" id="settingVadThreshold" class="input-field" style="width:110px;text-align:right;" min="0.003" max="0.12" step="0.001" />
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.arabicDigits">强制阿拉伯数字</div>
+                  <div class="setting-desc" data-i18n="settings.arabicDigitsDesc">自动将五零九零、一点七B、百分之五十九等转为 5090、1.7B、59%</div>
+                </div>
+                <label class="switch-wrap" for="settingArabicDigits">
+                  <input type="checkbox" id="settingArabicDigits" class="apple-switch" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label" data-i18n="settings.vulkan">Vulkan 核显/显卡加速</div>
+                  <div class="setting-desc" data-i18n="settings.vulkanDesc">启用 AMD 680M 等核显/独显加速语音识别与 Gemma 4 润色（切换 ASR 即刻生效；Ollama 下次启动生效）</div>
+                </div>
+                <label class="switch-wrap" for="settingVulkan">
+                  <input type="checkbox" id="settingVulkan" class="apple-switch" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </label>
+              </div>
+
+              <div class="field-group" style="margin-top: 12px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <label class="field-label" for="settingHotwords" data-i18n="settings.hotwords">常用热词与 2026 词库</label>
+                  <button type="button" class="btn btn-ghost btn-sm" id="resetHotwordsBtn" data-i18n="settings.hotwordsReset">恢复默认</button>
+                </div>
+                <textarea id="settingHotwords" class="field-textarea" rows="3" placeholder="核显, 独显, Vulkan, Ollama, 千问, 词元, Token..."></textarea>
+                <div class="setting-desc" data-i18n="settings.hotwordsDesc">同时注入 Qwen3-ASR 识别上下文与 Gemma 4 润色纠错（逗号分隔，实时生效，零额外耗时）</div>
+              </div>
+
+              <div class="field-group pack-section" style="margin-top: 14px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div class="field-label" data-i18n="packs.title">词库包 / 插件管理</div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <input type="file" id="packFileInput" accept=".json,.txt" style="display:none;" />
+                    <button type="button" class="btn btn-ghost btn-sm" id="downloadPackTplBtn" data-i18n="packs.template">下载模板</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="uploadPackBtn" data-i18n="packs.upload">上传词库包 (.json / .txt)</button>
+                  </div>
+                </div>
+                <div class="setting-desc" data-i18n="packs.desc">类似软路由插件上传，支持导入纯数据 .json / .txt 词库包，免重启实时生效。</div>
+                <div id="hotwordPackList" class="pack-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title" data-i18n="privacyCard.title">隐私防火墙与加密</h2>
+                <p class="card-sub" data-i18n="privacyCard.sub">所有出站请求与本地密钥均受策略保护</p>
+              </div>
+            </div>
+
+            <div class="privacy-tier-list" id="privacyTierList">
+              <div class="privacy-tier-item" data-tier="STRICT_LOCAL">
+                <span class="tier-dot emerald"></span>
+                <div>
+                  <div class="tier-title">STRICT_LOCAL · <span data-i18n="privacy.strict.short">纯本机</span></div>
+                  <p class="tier-desc" data-i18n="privacy.strict.desc">仅放行回环地址（127.0.0.1 / localhost / ::1），可安全调用本地 Gemma 4 / Ollama，彻底阻断局域网、CGNAT 与公网。</p>
+                </div>
+              </div>
+              <div class="privacy-tier-item" data-tier="LAN_ONLY">
+                <span class="tier-dot cyan"></span>
+                <div>
+                  <div class="tier-title">LAN_ONLY · <span data-i18n="privacy.lan.short">仅局域网</span></div>
+                  <p class="tier-desc" data-i18n="privacy.lan.desc">放行回环地址及 RFC1918 内网（10.x / 172.16-31.x / 192.168.x），阻断公网及 100.64.0.0/10 CGNAT。</p>
+                </div>
+              </div>
+              <div class="privacy-tier-item" data-tier="CUSTOM_API">
+                <span class="tier-dot amber"></span>
+                <div>
+                  <div class="tier-title">CUSTOM_API · <span data-i18n="privacy.custom.short">自定义 API</span></div>
+                  <p class="tier-desc" data-i18n="privacy.custom.desc">允许回环/内网及公网外部 API，公网强制 HTTPS 并阻断 HTTPS→HTTP 降级重定向。</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="dpapi-note">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <path d="m9 12 2 2 4-4"></path>
+              </svg>
+              <span data-i18n="privacyCard.dpapi">API Key 与本地转写历史均通过 Windows DPAPI 加密落盘，前端永不保存明文密钥。</span>
+            </div>
+          </div>
+
+          <div class="surface-card history-card">
+            <div class="card-header">
+              <div class="history-title-group">
+                <h2 class="card-title" data-i18n="history.title">加密历史记录</h2>
+                <span class="history-count tabular" id="historyCountBadge">0</span>
+              </div>
+              <button type="button" class="btn btn-danger-ghost btn-sm" id="clearHistoryBtn">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+                  <path d="M10 11v6M14 11v6"></path>
+                  <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+                </svg>
+                <span id="clearHistoryLabel" data-i18n="history.clear">清空历史</span>
+              </button>
+            </div>
+            <div class="history-list" id="historyList"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

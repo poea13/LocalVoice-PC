@@ -1,0 +1,33 @@
+# Python & virtual environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Build & release artifacts
+build/
+dist/
+*.zip
+*.log
+
+# Large binary runtimes (distributed via GitHub Releases, not git history)
+vendor/vulkan_runtime/*.dll
+
+# Local runtime state & secrets
+.env
+.env.*
+config.json
+history.bin
+*.dpapi
+*.key
+*.pem
+
+# OS / IDE junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
