@@ -806,12 +806,39 @@
     transFrom: 'idle',
     transTo: 'idle',
     transElapsed: 1.0,
-    transDur: 0.80,
-    procSpinRad: 0,
+    transDur: 0.92,
+    weights: { idle: 1, recording: 0, processing: 0 },
+    fromWeights: { idle: 1, recording: 0, processing: 0 },
+    targetWeights: { idle: 1, recording: 0, processing: 0 },
+    angleRad: 0,
+    rotStart: 0,
+    rotTarget: 0,
     lastTime: 0,
     rafId: 0,
     reducedMotion: false,
   };
+
+  function drawSoftHaloWave(ctx, cx, cy, centerR, bandHalfWidth, rgb, peakAlpha) {
+    if (peakAlpha <= 0.005 || bandHalfWidth <= 0.5) return;
+    const innerR = Math.max(0, centerR - bandHalfWidth);
+    const outerR = centerR + bandHalfWidth;
+    if (outerR <= innerR + 0.5) return;
+    const g = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+    const r = rgb[0], gr = rgb[1], b = rgb[2];
+    const a = Math.max(0, Math.min(1, peakAlpha));
+    g.addColorStop(0.0, `rgba(${r},${gr},${b},0)`);
+    g.addColorStop(0.22, `rgba(${r},${gr},${b},${(a * 0.55).toFixed(3)})`);
+    g.addColorStop(0.5, `rgba(${r},${gr},${b},${a.toFixed(3)})`);
+    g.addColorStop(0.78, `rgba(${r},${gr},${b},${(a * 0.55).toFixed(3)})`);
+    g.addColorStop(1.0, `rgba(${r},${gr},${b},0)`);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR, 0, TWO_PI);
+    ctx.fill();
+    ctx.restore();
+  }
 
   function visualArtworkKey(st) {
     if (st === 'listening' || st === 'canceling') return 'recording';
@@ -836,7 +863,7 @@
       img.onload = () => {
         orb.imgReady[key] = true;
       };
-      img.src = `orb_${key}.png?v=5`;
+      img.src = `orb_${key}.png?v=6`;
       orb.images[key] = img;
     }
     resizeOrbCanvas();
@@ -915,9 +942,24 @@
       const nextKey = visualArtworkKey(st);
       orb.lastVisualState = st;
       if (prevKey !== nextKey) {
+        // Snapshot current mid-morph weights for zero-flash interruption-proof blending
+        orb.fromWeights = { ...orb.weights };
+        orb.targetWeights = {
+          idle: nextKey === 'idle' ? 1 : 0,
+          recording: nextKey === 'recording' ? 1 : 0,
+          processing: nextKey === 'processing' ? 1 : 0,
+        };
         orb.transFrom = prevKey;
         orb.transTo = nextKey;
         orb.transElapsed = orb.reducedMotion ? orb.transDur : 0;
+
+        // Continuous forward clockwise full turn (never snaps back to 0 deg)
+        orb.rotStart = orb.angleRad;
+        let nextMultiple = Math.ceil((orb.angleRad + 0.15) / TWO_PI) * TWO_PI;
+        if (nextMultiple - orb.angleRad < Math.PI * 1.15) {
+          nextMultiple += TWO_PI;
+        }
+        orb.rotTarget = orb.reducedMotion ? nextMultiple : nextMultiple;
       }
       if (!orb.reducedMotion) {
         orb.transitionSpin = 2.0;
@@ -934,10 +976,22 @@
     if (orb.transElapsed < orb.transDur) {
       orb.transElapsed = Math.min(orb.transDur, orb.transElapsed + dt);
     }
-    if (!orb.reducedMotion && st === 'processing') {
-      orb.procSpinRad = (orb.procSpinRad + (TWO_PI / 1.8) * dt) % TWO_PI;
-    } else if (orb.transTo !== 'processing' && orb.transElapsed >= orb.transDur) {
-      orb.procSpinRad = 0;
+    const transU = orb.transDur > 0 ? Math.min(1, orb.transElapsed / orb.transDur) : 1;
+    const isTransitioning = transU < 1 && orb.transFrom !== orb.transTo;
+    const transEase = appleEaseInOut(transU);
+
+    // Update continuous 3-weight morph
+    orb.weights.idle = orb.fromWeights.idle + (orb.targetWeights.idle - orb.fromWeights.idle) * transEase;
+    orb.weights.recording = orb.fromWeights.recording + (orb.targetWeights.recording - orb.fromWeights.recording) * transEase;
+    orb.weights.processing = orb.fromWeights.processing + (orb.targetWeights.processing - orb.fromWeights.processing) * transEase;
+
+    // Update continuous forward clockwise angle
+    if (isTransitioning && !orb.reducedMotion) {
+      orb.angleRad = orb.rotStart + (orb.rotTarget - orb.rotStart) * transEase;
+    } else if (!orb.reducedMotion && st === 'processing') {
+      orb.angleRad += (TWO_PI / 1.8) * dt;
+    } else {
+      orb.angleRad = 0;
     }
     if (!orb.reducedMotion && (st === 'listening' || st === 'processing')) {
       orb.rippleTimer += dt;
@@ -1037,57 +1091,25 @@
     ctx.fill();
 
     // 1b. Expanding water-drop lake ripples (state transitions + active breathing pulse)
+    // 1b. Soft diffused volumetric water-drop light-waves (zero hard wireframe lines!)
     if (!orb.reducedMotion && orb.ripples.length > 0) {
       for (let i = 0; i < orb.ripples.length; i++) {
         const rp = orb.ripples[i];
         const p = Math.max(0, Math.min(1, rp.p));
         const eased = 1 - Math.pow(1 - p, 2.2);
-        const rr = r * (0.35 + eased * 1.2);
-        const alpha = 0.56 * Math.sin(Math.PI * p) * (1 - p * 0.35);
-        if (alpha <= 0.01) continue;
-        const c = rp.color;
-        ctx.beginPath();
-        ctx.arc(cx, cy, rr, 0, TWO_PI);
-        ctx.lineWidth = Math.max(1.0, 2.4 * (1 - p * 0.55));
-        ctx.strokeStyle = `rgba(${c[0]},${c[1]},${c[2]},${alpha.toFixed(3)})`;
-        ctx.stroke();
+        const centerR = minDim * (0.20 + eased * 0.24);
+        const halfW = minDim * (0.065 + eased * 0.045);
+        const alpha = 0.26 * Math.sin(Math.PI * p) * (1 - p * 0.25) * (isLight ? 0.55 : 1.0);
+        drawSoftHaloWave(ctx, cx, cy, centerR, halfW, rp.color, alpha);
       }
     }
 
-    // 2. Voice-driven concentric ripple rings (crimson-pink originating cleanly at sphere rim)
-    if (st === 'listening' || orb.listeningBlend > 0.04) {
-      const rippleBase = (orb.phase / TWO_PI) % 1;
-      const orbSizeRef = minDim * 0.88;
-      for (let i = 0; i < 3; i++) {
-        const p = (rippleBase + i * 0.333) % 1;
-        const startR = orbSizeRef * 0.375;
-        const endR = minDim * 0.49;
-        const rr = startR + p * (endR - startR);
-        const alpha = Math.max(0, Math.min(0.76, (1 - p) * (0.28 + orb.smoothLevel * 0.48) * orb.listeningBlend));
-        ctx.beginPath();
-        ctx.arc(cx, cy, rr, 0, TWO_PI);
-        ctx.lineWidth = 1.8;
-        ctx.strokeStyle = i === 0
-          ? `rgba(255,56,76,${alpha.toFixed(3)})`
-          : i === 1
-            ? `rgba(244,63,94,${alpha.toFixed(3)})`
-            : `rgba(232,121,249,${alpha.toFixed(3)})`;
-        ctx.stroke();
-      }
-    }
-
-    // 3. Halo-inclusive transparent circular glass sphere (true browser GPU 60 FPS!)
-    const transU = orb.transDur > 0 ? Math.min(1, orb.transElapsed / orb.transDur) : 1;
-    const isTransitioning = transU < 1 && orb.transFrom !== orb.transTo;
-    const e = appleEaseInOut(transU);
-
+    // 2. Halo-inclusive transparent circular glass sphere (true GPU 60 FPS continuous 3-weight morph!)
     const orbSize = minDim * 0.88;
     const halfOrb = orbSize / 2;
 
     const fromKey = orb.transFrom;
     const toKey = orb.transTo;
-    const fromImg = orb.imgReady[fromKey] ? orb.images[fromKey] : null;
-    const toImg = orb.imgReady[toKey] ? orb.images[toKey] : null;
 
     const drawSphere = (img, alpha, scale, rotRad) => {
       if (!img || alpha <= 0.003) return;
@@ -1100,35 +1122,33 @@
       ctx.restore();
     };
 
-    if (toImg || fromImg) {
-      let orbRot = 0;
-      let orbScale = 1.0;
-      if (isTransitioning) {
-        orbRot = TWO_PI * e; // Smooth monotonic clockwise 360-deg turn, zero bounce-back!
-        orbScale = 1.0 + 0.035 * Math.sin(Math.PI * e);
-      } else if (st === 'processing' && !orb.reducedMotion) {
-        orbRot = orb.procSpinRad; // Continuous 1.8s clockwise gyro spin
-        orbScale = 1.0 + 0.020 * (0.5 - 0.5 * Math.cos(orb.procSpinRad));
-      } else if (st === 'listening' && !orb.reducedMotion) {
-        orbScale = 1.0 + 0.022 * Math.sin(orb.phase * 2.0) + orb.smoothLevel * 0.06;
-      } else if (!orb.reducedMotion) {
-        orbScale = 1.0 + 0.012 * Math.sin(orb.phase * 0.9);
+    const anyReady = orb.imgReady.idle || orb.imgReady.recording || orb.imgReady.processing;
+    if (anyReady) {
+      const transSwell = isTransitioning ? 0.065 * Math.sin(Math.PI * transEase) : 0;
+      const stateBreath = orb.reducedMotion
+        ? 0
+        : st === 'listening'
+          ? 0.022 * Math.sin(orb.phase * 2.0) + orb.smoothLevel * 0.055
+          : st === 'processing'
+            ? 0.018 * Math.sin(orb.phase * 2.2)
+            : 0.010 * Math.sin(orb.phase * 0.9);
+      const orbScale = 1.0 + transSwell + stateBreath;
+      const orbRot = orb.angleRad;
+
+      // Draw all active weights in phase at the exact same angle & scale (zero ghosting / zero flash!)
+      for (const key of ['idle', 'recording', 'processing']) {
+        const w = orb.weights[key];
+        if (w > 0.003 && orb.imgReady[key]) {
+          drawSphere(orb.images[key], w, orbScale, orbRot);
+        }
       }
 
-      if (isTransitioning && fromImg && toImg) {
-        drawSphere(fromImg, 1 - e, orbScale, orbRot);
-        drawSphere(toImg, e, orbScale, orbRot);
-      } else {
-        drawSphere(toImg || fromImg, 1.0, orbScale, orbRot);
-      }
-
-      // Luminous hue-journey transition ripple wave
+      // Transition cinematic hue-journey wash + expanding volumetric light-wave
       if (isTransitioning && !orb.reducedMotion) {
-        const env = Math.sin(Math.PI * e);
-        const waveR = orbSize * (0.12 + 0.44 * e);
+        const env = Math.sin(Math.PI * transEase);
         let cVec = [180, 120, 255];
         if ((fromKey === 'idle' && toKey === 'recording') || (fromKey === 'recording' && toKey === 'idle')) {
-          const p = fromKey === 'idle' ? e : 1 - e;
+          const p = fromKey === 'idle' ? transEase : 1 - transEase;
           const m = Math.max(0, Math.min(1, (p - 0.24) / 0.44));
           const ms = m * m * (3 - 2 * m);
           cVec = [
@@ -1141,14 +1161,32 @@
         } else {
           cVec = [220, 230, 248];
         }
+
+        // Soft volumetric hue-journey glow wash across the sphere
+        const washR = orbSize * 0.50;
+        const wash = ctx.createRadialGradient(cx, cy, 0, cx, cy, washR);
+        const washA = 0.36 * env * (isLight ? 0.55 : 1.0);
+        wash.addColorStop(0.0, `rgba(${cVec[0]},${cVec[1]},${cVec[2]},${washA.toFixed(3)})`);
+        wash.addColorStop(0.65, `rgba(${cVec[0]},${cVec[1]},${cVec[2]},${(washA * 0.55).toFixed(3)})`);
+        wash.addColorStop(1.0, `rgba(${cVec[0]},${cVec[1]},${cVec[2]},0)`);
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
+        ctx.fillStyle = wash;
         ctx.beginPath();
-        ctx.arc(cx, cy, waveR, 0, TWO_PI);
-        ctx.lineWidth = Math.max(2.5, orbSize * 0.05 * env);
-        ctx.strokeStyle = `rgba(${cVec[0]},${cVec[1]},${cVec[2]},${(0.52 * env).toFixed(3)})`;
-        ctx.stroke();
+        ctx.arc(cx, cy, washR, 0, TWO_PI);
+        ctx.fill();
         ctx.restore();
+
+        // Diffused expanding water-drop light-wave (zero hard stroke line!)
+        drawSoftHaloWave(
+          ctx,
+          cx,
+          cy,
+          orbSize * (0.10 + 0.42 * transEase),
+          orbSize * 0.10,
+          cVec,
+          0.48 * env * (isLight ? 0.58 : 1.0)
+        );
       }
     }
 
