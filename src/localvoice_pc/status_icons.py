@@ -62,9 +62,9 @@ STATE_STYLES: dict[str, dict[str, str]] = {
     },
 }
 
-# Silky 60fps transition (0.800s: 48 frames x 1/60s = 60.0fps)
-TRANSITION_FRAME_COUNT = 48
-TRANSITION_FRAME_SEC = 1.0 / 60.0
+# Explorer-matched serene cadence (~9.5fps = ~105ms, matches Win11 XAML taskbar redraw ceiling)
+TRANSITION_FRAME_COUNT = 9
+TRANSITION_FRAME_SEC = 0.105
 TRANSITION_PAIRS: tuple[tuple[str, str], ...] = (
     ("idle", "recording"),
     ("recording", "idle"),
@@ -73,10 +73,10 @@ TRANSITION_PAIRS: tuple[tuple[str, str], ...] = (
     ("idle", "processing"),
 )
 
-# Active-state seamless 60fps lake-ripple breathing loops (1.500s: 90 frames x 1/60s = 60.0fps)
+# Active-state serene aura breathing & wide water-drop shimmer (~2.52s: 24 frames x 105ms ~= 9.5fps)
 BREATH_STATES: tuple[str, ...] = ("recording", "processing")
-BREATH_FRAME_COUNT = 90
-BREATH_FRAME_SEC = 1.0 / 60.0
+BREATH_FRAME_COUNT = 24
+BREATH_FRAME_SEC = 0.105
 
 _STATE_RIPPLE_COLORS: dict[str, np.ndarray] = {
     "idle": np.array([0.35, 0.78, 1.0], dtype=np.float32),       # Electric Cyan-Blue
@@ -98,10 +98,8 @@ def _build_transition_steps(count: int = TRANSITION_FRAME_COUNT) -> tuple[tuple[
     for i in range(1, count + 1):
         u = i / float(count + 1)
         e = _apple_ease_in_out(u)
-        # Full monotonic clockwise 360-deg turn (PIL rotate positive=CCW -> negative=CW, zero bounce-back!)
-        angle_deg = -360.0 * e
-        breathe_scale = 1.0 + 0.032 * math.sin(math.pi * e)
-        steps.append((e, angle_deg, breathe_scale))
+        # Pure optical color-wave transition on taskbar (zero choppy rotation at Win11 ~9.5fps cap)
+        steps.append((e, 0.0, 1.0))
     return tuple(steps)
 
 
@@ -313,20 +311,21 @@ def _render_transition_work(
     wave_r = 0.05 + 1.08 * t
     local_raw = np.clip((wave_r - r_grid + 0.34) / 0.68, 0.0, 1.0)
     local_t = local_raw * local_raw * (3.0 - 2.0 * local_raw)
-    blend_map = (0.65 * local_t + 0.35 * t)[:, :, None]
+    blend_map = (0.55 * local_t + 0.45 * t)[:, :, None]
 
-    # Stationary squircle radial color wave
+    # Stationary squircle radial color wave (rock-steady sharp glass sphere)
     base_rgb = src_arr[:, :, :3] * (1.0 - blend_map) + dst_arr[:, :, :3] * blend_map
 
-    # In-phase full 360-deg rotation & breathing on BOTH orbs -> ZERO double-ribbon ghosting!
-    src_xf = _transform_orb_in_phase(src_work, angle_deg, breathe_scale)
-    dst_xf = _transform_orb_in_phase(dst_work, angle_deg, breathe_scale)
-    src_xf_rgb = np.array(src_xf, dtype=np.float32)[:, :, :3] / 255.0
-    dst_xf_rgb = np.array(dst_xf, dtype=np.float32)[:, :, :3] / 255.0
-    orb_rgb = src_xf_rgb * (1.0 - blend_map) + dst_xf_rgb * blend_map
-
-    orb_mask_3 = orb_mask[:, :, None]
-    out_rgb = base_rgb * (1.0 - orb_mask_3) + orb_rgb * orb_mask_3
+    if abs(angle_deg) > 0.05 or abs(breathe_scale - 1.0) > 0.001:
+        src_xf = _transform_orb_in_phase(src_work, angle_deg, breathe_scale)
+        dst_xf = _transform_orb_in_phase(dst_work, angle_deg, breathe_scale)
+        src_xf_rgb = np.array(src_xf, dtype=np.float32)[:, :, :3] / 255.0
+        dst_xf_rgb = np.array(dst_xf, dtype=np.float32)[:, :, :3] / 255.0
+        orb_rgb = src_xf_rgb * (1.0 - blend_map) + dst_xf_rgb * blend_map
+        orb_mask_3 = orb_mask[:, :, None]
+        out_rgb = base_rgb * (1.0 - orb_mask_3) + orb_rgb * orb_mask_3
+    else:
+        out_rgb = base_rgb
 
     # Luminous hue-journey aura screen blend matching reference video
     env = math.sin(math.pi * t)
@@ -335,19 +334,19 @@ def _render_transition_work(
         bloom = np.clip(tint_vec * (aura_ring_mask[:, :, None] * strength), 0.0, 1.0)
         out_rgb = 1.0 - (1.0 - np.clip(out_rgb, 0.0, 1.0)) * (1.0 - bloom)
 
-    # Expanding concentric water-drop ripple crests (primary wave + trailing echo)
+    # Soft velvety water-drop color crest
     if env > 0.01:
-        primary_ring = np.exp(-(((r_grid - wave_r) / 0.085) ** 2.0)) * env
+        primary_ring = np.exp(-(((r_grid - wave_r) / 0.11) ** 2.0)) * env
         echo_r = wave_r - 0.24
         if echo_r > 0.0:
-            echo_ring = np.exp(-(((r_grid - echo_r) / 0.075) ** 2.0)) * (env * 0.45)
+            echo_ring = np.exp(-(((r_grid - echo_r) / 0.095) ** 2.0)) * (env * 0.42)
             ripple_mask = primary_ring + echo_ring
         else:
             ripple_mask = primary_ring
         dst_color = _STATE_RIPPLE_COLORS.get(normalize_icon_state(dst_state), _STATE_RIPPLE_COLORS["recording"])
         ripple_tint = (0.65 * tint_vec + 0.35 * dst_color) if strength > 0.005 else dst_color
         ripple_color = np.clip(0.85 * ripple_tint + 0.15, 0.0, 1.0)
-        ripple_bloom = np.clip(ripple_color * (ripple_mask[:, :, None] * 0.56), 0.0, 1.0)
+        ripple_bloom = np.clip(ripple_color * (ripple_mask[:, :, None] * 0.48), 0.0, 1.0)
         out_rgb = 1.0 - (1.0 - np.clip(out_rgb, 0.0, 1.0)) * (1.0 - ripple_bloom)
 
     out_rgba = np.empty((work_size, work_size, 4), dtype=np.float32)
@@ -390,36 +389,27 @@ def _render_breath_work(
     state: str,
     phase: float,
 ) -> Image.Image:
-    """Render one seamless lake-ripple breathing frame at work resolution."""
+    """Render serene luminous aura breathing & wide water-drop shimmer (rock-steady sharp orb)."""
     norm_state = normalize_icon_state(state)
     work_size = state_work.size[0]
     p = float(phase) % 1.0
-    r_grid, orb_mask, aura_ring_mask = _get_radial_grids(work_size)
+    r_grid, _orb_mask, aura_ring_mask = _get_radial_grids(work_size)
 
-    # Smooth periodic breath (0 -> 1 -> 0)
+    # Smooth periodic Apple sleep-LED breathing (0 -> 1 -> 0)
     breath = 0.5 - 0.5 * math.cos(2.0 * math.pi * p)
-    breathe_scale = 1.0 + 0.028 * breath
-    # Continuous one-way clockwise 360-deg gyro spin for processing; calm orb for recording
-    angle_deg = -360.0 * p if norm_state == "processing" else 0.0
 
-    base_rgb = state_arr[:, :, :3]
-    orb_xf = _transform_orb_in_phase(state_work, angle_deg, breathe_scale)
-    orb_rgb = np.array(orb_xf, dtype=np.float32)[:, :, :3] / 255.0
+    # Subtle exhale dim (-10%) on aura rim so breathing reads clearly & gently at 48px
+    dim_factor = 1.0 - (0.10 * (1.0 - breath) * aura_ring_mask[:, :, None])
+    out_rgb = state_arr[:, :, :3] * dim_factor
 
-    orb_mask_3 = orb_mask[:, :, None]
-    out_rgb = base_rgb * (1.0 - orb_mask_3) + orb_rgb * orb_mask_3
+    # One wide, velvety outward water-drop shimmer wave overlapping smoothly between 105ms frames
+    rip_r = 0.18 + 0.78 * p
+    rip_env = (math.sin(math.pi * p) ** 1.1) * 0.36
+    rip_mask = np.exp(-(((r_grid - rip_r) / 0.13) ** 2.0)) * rip_env
 
-    # Two staggered concentric water-drop ripples radiating from core (0.10) to rim (1.02)
-    rip_gain = 0.42 if norm_state == "recording" else 0.36
-    rip_mask = np.zeros_like(r_grid)
-    for rp in (p, (p + 0.5) % 1.0):
-        rip_r = 0.10 + 0.92 * rp
-        rip_env = (math.sin(math.pi * rp) ** 1.15) * rip_gain
-        rip_mask += np.exp(-(((r_grid - rip_r) / 0.082) ** 2.0)) * rip_env
-
-    # Organic breathing aura bloom
-    aura_glow = aura_ring_mask * (0.24 * breath)
-    total_bloom = np.clip(rip_mask + aura_glow, 0.0, 0.72)[:, :, None]
+    # Luminous inhale aura bloom (+34%)
+    aura_glow = aura_ring_mask * (0.34 * breath)
+    total_bloom = np.clip(rip_mask + aura_glow, 0.0, 0.74)[:, :, None]
 
     base_color = _STATE_RIPPLE_COLORS.get(norm_state, _STATE_RIPPLE_COLORS["recording"])
     luminous_color = np.clip(0.78 * base_color + 0.22, 0.0, 1.0)
@@ -915,7 +905,9 @@ class StatusIconController:
         with self._cond:
             if self._closed:
                 return
-            if self._pending_state == norm and self._last_state == norm:
+            if self._pending_state == norm and self._applied_tuple is not None and self._applied_tuple[0] == norm:
+                return
+            if self._pending_state == norm and self._worker is not None and self._worker.is_alive():
                 return
             self._pending_state = norm
             self._desired_version += 1
@@ -1012,14 +1004,10 @@ class StatusIconController:
                 self._enable_transitions and prev_state is not None and prev_state != state
             )
             should_breathe = bool(self._enable_breathing and state in BREATH_STATES)
-            timer_active = False
             preempted = False
 
             try:
-                if should_transition or should_breathe:
-                    timer_active = _begin_highres_timer()
-
-                # 1. Play silky 48-frame 60fps 360-deg + ripple transition (preemptible in <1ms).
+                # 1. Play serene 9-frame color-wave transition (~105ms/frame matching Win11 taskbar).
                 if should_transition and prev_state is not None:
                     frames = self._get_cached_transition_frames(prev_state, state)
                     if frames:
@@ -1148,8 +1136,7 @@ class StatusIconController:
                                 if self._desired_version != version:
                                     break
             finally:
-                if timer_active:
-                    _end_highres_timer()
+                pass
 
     def close(self) -> None:
         with self._cond:

@@ -62,18 +62,14 @@ def test_production_state_artworks_transparent_and_color_coded() -> None:
 
 
 def test_apple_transition_timing_monotonic_360_and_vibrant_hue_paths() -> None:
-    assert len(TRANSITION_STEPS) >= 48
-    fps = 1.0 / TRANSITION_FRAME_SEC
-    assert fps >= 59.0, f"Expected 60 FPS transition, got {fps:.1f}"
+    assert len(TRANSITION_STEPS) == 9
+    assert 0.09 <= TRANSITION_FRAME_SEC <= 0.12
     total_sec = len(TRANSITION_STEPS) * TRANSITION_FRAME_SEC
-    assert 0.65 <= total_sec <= 1.05, f"Expected graceful 0.65..1.05s transition, got {total_sec:.3f}s"
+    assert 0.80 <= total_sec <= 1.20, f"Expected serene 0.80..1.20s dissolve, got {total_sec:.3f}s"
 
-    # Rotation angles must be strictly monotonic one-way clockwise (0 -> -360, zero bounce-back!)
-    angles = [step[1] for step in TRANSITION_STEPS]
-    assert angles[0] < 0.0
-    assert angles[-1] < -340.0
-    for prev_a, curr_a in zip(angles, angles[1:]):
-        assert curr_a < prev_a, f"Rotation bounced back: {prev_a:.2f} -> {curr_a:.2f}"
+    # Taskbar uses pure optical color-wave transitions (angle_deg == 0.0, zero choppy rotation)
+    for _prog, angle_deg, _scale in TRANSITION_STEPS:
+        assert angle_deg == 0.0, f"Expected zero taskbar rotation, got {angle_deg:.2f}"
 
     idle = load_state_icon_image("idle")
     rec = load_state_icon_image("recording")
@@ -110,8 +106,8 @@ def test_apple_transition_timing_monotonic_360_and_vibrant_hue_paths() -> None:
 
 
 def test_lake_ripple_breathing_loops_are_smooth_and_animated() -> None:
-    assert BREATH_FRAME_COUNT >= 90
-    assert (1.0 / BREATH_FRAME_SEC) >= 59.0
+    assert BREATH_FRAME_COUNT == 24
+    assert 0.09 <= BREATH_FRAME_SEC <= 0.12
 
     for state in ("recording", "processing"):
         src = load_state_icon_image(state)
@@ -175,9 +171,9 @@ def test_controller_transition_breathing_preemption_and_idle_sleep() -> None:
         with lock:
             win_count_rec = sum(1 for _, tag in events if tag == "win")
             tray_count_rec = sum(1 for _, tag in events if tag.startswith("tray:"))
-        # Expect transition (48) + breathing frames (>=65 total over ~1.4s at 60fps)
-        assert win_count_rec >= 65, f"Expected active 60fps transition+breathing frames, got {win_count_rec}"
-        assert tray_count_rec >= 40, f"Expected non-throttled tray updates (>=40), got {tray_count_rec}"
+        # Expect Explorer-paced transition (9) + breathing frames (>=10 total over ~1.4s)
+        assert win_count_rec >= 10, f"Expected Explorer-paced transition+breathing frames, got {win_count_rec}"
+        assert tray_count_rec >= 8, f"Expected non-throttled tray updates (>=8), got {tray_count_rec}"
 
         # Switching back to idle must preempt promptly and settle to 0% idle sleep
         t_switch = time.monotonic()
@@ -314,3 +310,19 @@ def test_win32_hicon_creation_aumid_and_cleanup() -> None:
         ctrl.close()
         ctrl.close()
         assert ctrl._tray_worker is None or not ctrl._tray_worker.is_alive()
+
+
+def test_web_transparent_circular_orbs_have_clean_alpha() -> None:
+    from pathlib import Path
+
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "localvoice_pc" / "web"
+    for name in ("orb_idle.png", "orb_recording.png", "orb_processing.png"):
+        fp = web_dir / name
+        assert fp.exists(), f"Missing transparent orb asset: {fp}"
+        with Image.open(fp) as im:
+            rgba = im.convert("RGBA")
+            assert rgba.size == (512, 512)
+            assert rgba.getpixel((0, 0))[3] == 0
+            assert rgba.getpixel((511, 0))[3] == 0
+            assert rgba.getpixel((4, 256))[3] == 0
+            assert rgba.getpixel((256, 256))[3] == 255

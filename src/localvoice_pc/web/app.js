@@ -918,10 +918,6 @@
         orb.transFrom = prevKey;
         orb.transTo = nextKey;
         orb.transElapsed = orb.reducedMotion ? orb.transDur : 0;
-        const logoEl = $('brandLogoImg');
-        if (logoEl) {
-          logoEl.src = nextKey === 'idle' ? 'logo.png' : `orb_${nextKey}.png`;
-        }
       }
       if (!orb.reducedMotion) {
         orb.transitionSpin = 2.0;
@@ -939,7 +935,7 @@
       orb.transElapsed = Math.min(orb.transDur, orb.transElapsed + dt);
     }
     if (!orb.reducedMotion && st === 'processing') {
-      orb.procSpinRad = (orb.procSpinRad + (TWO_PI / 1.5) * dt) % TWO_PI;
+      orb.procSpinRad = (orb.procSpinRad + (TWO_PI / 1.8) * dt) % TWO_PI;
     } else if (orb.transTo !== 'processing' && orb.transElapsed >= orb.transDur) {
       orb.procSpinRad = 0;
     }
@@ -987,21 +983,21 @@
     const stateAdj = st === 'canceling' ? -0.03 : st === 'processing' ? 0.02 : 0;
     const r = baseR * (1 + idleBreath + voiceExpand + stateAdj);
 
-    // 1. Ambient outer aurora glow (continuous Apple hue glide: Blue -> Violet -> Rose-Magenta -> Crimson -> Amber)
-    const glowR = r * (1.58 + orb.listeningBlend * (0.08 + orb.smoothLevel * 0.28) + orb.procBlend * 0.06);
-    const glow = ctx.createRadialGradient(cx, cy, glowR * 0.16, cx, cy, glowR);
+    // 1. Subtle luminous ambient halo behind floating transparent glass sphere
+    const glowR = minDim * (0.46 + orb.listeningBlend * (0.02 + orb.smoothLevel * 0.05) + orb.procBlend * 0.02);
+    const glow = ctx.createRadialGradient(cx, cy, minDim * 0.14, cx, cy, glowR);
     if (st === 'canceling') {
-      glow.addColorStop(0, 'rgba(251,113,133,0.45)');
-      glow.addColorStop(0.58, 'rgba(245,158,11,0.16)');
+      glow.addColorStop(0, 'rgba(251,113,133,0.28)');
+      glow.addColorStop(0.58, 'rgba(245,158,11,0.10)');
     } else {
-      const idleInner = isLight ? [10, 132, 255, 0.34] : [56, 189, 248, 0.44];
-      const idleMid = isLight ? [59, 130, 246, 0.13] : [107, 91, 255, 0.19];
-      const magInner = [236, 59, 154, 0.50];
-      const magMid = [168, 85, 247, 0.22];
-      const recInner = isLight ? [239, 68, 68, 0.46] : [255, 36, 56, 0.56];
-      const recMid = isLight ? [225, 29, 72, 0.18] : [190, 18, 60, 0.24];
-      const procInner = isLight ? [245, 158, 11, 0.46] : [252, 211, 77, 0.52];
-      const procMid = [217, 119, 6, 0.20];
+      const idleInner = isLight ? [10, 132, 255, 0.18] : [56, 189, 248, 0.24];
+      const idleMid = isLight ? [59, 130, 246, 0.07] : [107, 91, 255, 0.10];
+      const magInner = [236, 59, 154, 0.28];
+      const magMid = [168, 85, 247, 0.12];
+      const recInner = isLight ? [239, 68, 68, 0.24] : [255, 36, 56, 0.32];
+      const recMid = isLight ? [225, 29, 72, 0.09] : [190, 18, 60, 0.13];
+      const procInner = isLight ? [245, 158, 11, 0.24] : [252, 211, 77, 0.30];
+      const procMid = [217, 119, 6, 0.11];
 
       const rb = Math.max(0, Math.min(1, orb.recBlend));
       const pb = Math.max(0, Math.min(1, orb.procBlend));
@@ -1058,14 +1054,15 @@
       }
     }
 
-    // 2. Voice-driven concentric ripple rings (crimson-pink matching recording artwork)
+    // 2. Voice-driven concentric ripple rings (crimson-pink originating cleanly at sphere rim)
     if (st === 'listening' || orb.listeningBlend > 0.04) {
       const rippleBase = (orb.phase / TWO_PI) % 1;
       for (let i = 0; i < 3; i++) {
         const p = (rippleBase + i * 0.333) % 1;
-        const maxTravel = minDim * (0.13 + orb.smoothLevel * 0.08);
-        const rr = minDim * 0.36 + p * maxTravel;
-        const alpha = Math.max(0, Math.min(0.82, (1 - p) * (0.28 + orb.smoothLevel * 0.52) * orb.listeningBlend));
+        const startR = minDim * 0.68 * 0.46;
+        const endR = minDim * 0.49;
+        const rr = startR + p * (endR - startR);
+        const alpha = Math.max(0, Math.min(0.76, (1 - p) * (0.28 + orb.smoothLevel * 0.48) * orb.listeningBlend));
         ctx.beginPath();
         ctx.arc(cx, cy, rr, 0, TWO_PI);
         ctx.lineWidth = 1.8;
@@ -1078,90 +1075,56 @@
       }
     }
 
-    // 3. Unified flagship 3-state icon artwork (matches Windows taskbar & tray 1:1 at 60 FPS)
+    // 3. Truly transparent floating circular glass sphere (true browser GPU 60 FPS!)
     const transU = orb.transDur > 0 ? Math.min(1, orb.transElapsed / orb.transDur) : 1;
     const isTransitioning = transU < 1 && orb.transFrom !== orb.transTo;
     const e = appleEaseInOut(transU);
 
-    const iconBaseSize = minDim * 0.78;
-    const overallBreath = st === 'listening'
-      ? 1 + 0.014 * Math.sin(orb.phase * 2.1) + orb.smoothLevel * 0.032
-      : st === 'processing'
-        ? 1 + 0.016 * Math.sin(orb.phase * 2.4)
-        : 1 + 0.008 * Math.sin(orb.phase * 0.9);
-    const iconSize = iconBaseSize * overallBreath;
-    const halfIcon = iconSize / 2;
+    const orbSize = minDim * 0.68;
+    const halfOrb = orbSize / 2;
 
     const fromKey = orb.transFrom;
     const toKey = orb.transTo;
     const fromImg = orb.imgReady[fromKey] ? orb.images[fromKey] : null;
     const toImg = orb.imgReady[toKey] ? orb.images[toKey] : null;
 
-    const drawScaledArtwork = (img, alpha, scale, rotRad) => {
+    const drawSphere = (img, alpha, scale, rotRad) => {
       if (!img || alpha <= 0.003) return;
       ctx.save();
       ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
       ctx.translate(cx, cy);
       if (Math.abs(rotRad) > 0.0005) ctx.rotate(rotRad);
       if (Math.abs(scale - 1) > 0.0005) ctx.scale(scale, scale);
-      ctx.drawImage(img, -halfIcon, -halfIcon, iconSize, iconSize);
+      ctx.drawImage(img, -halfOrb, -halfOrb, orbSize, orbSize);
       ctx.restore();
     };
 
     if (toImg || fromImg) {
-      // Layer A: Stationary Apple continuous squircle base + smooth crossfade
-      if (isTransitioning && fromImg && toImg) {
-        drawScaledArtwork(fromImg, 1 - e, 1.0, 0);
-        drawScaledArtwork(toImg, e, 1.0, 0);
-      } else {
-        drawScaledArtwork(toImg || fromImg, 1.0, 1.0, 0);
-      }
-
-      // Layer B: Inner circular glass orb — monotonic clockwise 360-deg spin IN PHASE (zero ghosting!)
-      const clipR = iconSize * 0.375;
       let orbRot = 0;
       let orbScale = 1.0;
       if (isTransitioning) {
-        orbRot = TWO_PI * e; // Clockwise 0 -> +2pi in canvas coords, zero bounce-back!
+        orbRot = TWO_PI * e; // Smooth monotonic clockwise 360-deg turn, zero bounce-back!
         orbScale = 1.0 + 0.035 * Math.sin(Math.PI * e);
       } else if (st === 'processing' && !orb.reducedMotion) {
-        orbRot = orb.procSpinRad;
-        orbScale = 1.0 + 0.022 * (0.5 - 0.5 * Math.cos(orb.procSpinRad));
+        orbRot = orb.procSpinRad; // Continuous 1.8s clockwise gyro spin
+        orbScale = 1.0 + 0.020 * (0.5 - 0.5 * Math.cos(orb.procSpinRad));
       } else if (st === 'listening' && !orb.reducedMotion) {
-        orbScale = 1.0 + 0.024 * Math.sin(orb.phase * 2.2) + orb.smoothLevel * 0.065;
+        orbScale = 1.0 + 0.022 * Math.sin(orb.phase * 2.0) + orb.smoothLevel * 0.06;
+      } else if (!orb.reducedMotion) {
+        orbScale = 1.0 + 0.012 * Math.sin(orb.phase * 0.9);
       }
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, cy, clipR, 0, TWO_PI);
-      ctx.clip();
       if (isTransitioning && fromImg && toImg) {
-        drawScaledArtwork(fromImg, 1 - e, orbScale, orbRot);
-        drawScaledArtwork(toImg, e, orbScale, orbRot);
+        drawSphere(fromImg, 1 - e, orbScale, orbRot);
+        drawSphere(toImg, e, orbScale, orbRot);
       } else {
-        drawScaledArtwork(toImg || fromImg, 1.0, orbScale, orbRot);
+        drawSphere(toImg || fromImg, 1.0, orbScale, orbRot);
       }
 
-      // Active listening inner water-drop ripple bloom
-      if (!orb.reducedMotion && st === 'listening') {
-        const innerP = (orb.phase * 0.28) % 1;
-        const innerR = iconSize * (0.06 + innerP * 0.34);
-        const innerA = 0.28 * Math.pow(Math.sin(Math.PI * innerP), 1.2) * (0.65 + orb.smoothLevel * 0.7);
-        if (innerA > 0.01) {
-          ctx.globalCompositeOperation = 'screen';
-          ctx.beginPath();
-          ctx.arc(cx, cy, innerR, 0, TWO_PI);
-          ctx.lineWidth = Math.max(2, iconSize * 0.03);
-          ctx.strokeStyle = `rgba(255,96,128,${innerA.toFixed(3)})`;
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-
-      // Layer C: Luminous hue-journey transition ripple wave matching taskbar icon 1:1
+      // Luminous hue-journey transition ripple wave
       if (isTransitioning && !orb.reducedMotion) {
         const env = Math.sin(Math.PI * e);
-        const waveR = iconSize * (0.08 + 0.40 * e);
+        const waveR = orbSize * (0.12 + 0.44 * e);
         let cVec = [180, 120, 255];
         if ((fromKey === 'idle' && toKey === 'recording') || (fromKey === 'recording' && toKey === 'idle')) {
           const p = fromKey === 'idle' ? e : 1 - e;
@@ -1181,8 +1144,8 @@
         ctx.globalCompositeOperation = 'screen';
         ctx.beginPath();
         ctx.arc(cx, cy, waveR, 0, TWO_PI);
-        ctx.lineWidth = Math.max(2.5, iconSize * 0.055 * env);
-        ctx.strokeStyle = `rgba(${cVec[0]},${cVec[1]},${cVec[2]},${(0.58 * env).toFixed(3)})`;
+        ctx.lineWidth = Math.max(2.5, orbSize * 0.05 * env);
+        ctx.strokeStyle = `rgba(${cVec[0]},${cVec[1]},${cVec[2]},${(0.52 * env).toFixed(3)})`;
         ctx.stroke();
         ctx.restore();
       }
