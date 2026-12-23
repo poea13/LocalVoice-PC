@@ -1,15 +1,15 @@
-"""Unified Liquid Prism status-ring & Windows 11 taskbar indicators.
+"""Unified Liquid Prism glowing-halo icons for Windows 11 taskbar & system tray.
 
 Zero-lag architecture:
-- Pre-renders all 3 states (idle / recording / processing) once in memory.
-- Uses native COM ITaskbarList3 on Windows 11 taskbar buttons:
-  - SetProgressState + SetProgressValue(100, 100) for a full-width colored bar & tint
-    (Emerald Green = idle, Crimson Red = recording, Liquid Amber = processing).
-  - SetOverlayIcon for a crisp circular corner badge (white REC dot on recording).
-- Also updates window HICON (WM_SETICON) and system tray icon via cached in-memory
-  Win32 HICON handles (CreateIconFromResourceEx, zero temp .ico files on disk).
-- Runs all Win32/COM calls on a single coalescing worker thread so set_state()
-  returns in <0.05ms and never blocks audio, hotkeys, or FastAPI.
+- Pre-renders all 3 states (idle / recording / processing) once in memory with a
+  lush multi-layered glowing halo behind the tight-cropped Liquid Prism squircle.
+- Calls SetCurrentProcessExplicitAppUserModelID before window creation so Windows 11
+  detaches the running taskbar button from any static .lnk icon cache.
+- Switches window/taskbar HICON via WM_SETICON + SetWindowPos(SWP_FRAMECHANGED)
+  (without stealing focus), and pairs it with native ITaskbarList3 progress backlight
+  (no corner overlay dot sitting on top of the icon).
+- Reuses cached in-memory Win32 HICON handles (CreateIconFromResourceEx, zero disk
+  writes) for both taskbar and pystray tray icons on a single coalescing worker thread.
 """
 
 from __future__ import annotations
@@ -37,35 +37,23 @@ TBPF_PAUSED = 0x8  # Amber/Yellow on Windows 10/11 taskbar
 # Unified palette: Apple Emerald Green (idle) / Vivid Crimson Red (recording) / Liquid Amber (processing)
 STATE_STYLES: dict[str, dict[str, Any]] = {
     "idle": {
-        "outer_glow": (48, 209, 88, 195),
-        "ring_outer": (36, 196, 78, 255),
-        "ring_inner": (56, 224, 104, 255),
-        "rim_highlight": (146, 245, 174, 240),
-        "badge_outer": (26, 174, 66, 255),
-        "badge_inner": (52, 224, 98, 255),
-        "badge_center_dot": False,
+        "halo_bloom": (32, 214, 88, 245),
+        "halo_mid": (52, 232, 108, 255),
+        "halo_core": (156, 255, 186, 255),
         "tbp_flag": TBPF_NORMAL,
         "tooltip": "LocalVoice PC · 待机就绪",
     },
     "recording": {
-        "outer_glow": (255, 45, 59, 230),
-        "ring_outer": (232, 24, 42, 255),
-        "ring_inner": (255, 59, 48, 255),
-        "rim_highlight": (255, 146, 136, 245),
-        "badge_outer": (216, 18, 34, 255),
-        "badge_inner": (255, 59, 48, 255),
-        "badge_center_dot": True,
+        "halo_bloom": (255, 32, 48, 255),
+        "halo_mid": (255, 56, 52, 255),
+        "halo_core": (255, 168, 158, 255),
         "tbp_flag": TBPF_ERROR,
         "tooltip": "LocalVoice PC · 正在录音...",
     },
     "processing": {
-        "outer_glow": (255, 159, 10, 200),
-        "ring_outer": (245, 130, 0, 255),
-        "ring_inner": (255, 179, 26, 255),
-        "rim_highlight": (255, 228, 138, 240),
-        "badge_outer": (228, 122, 0, 255),
-        "badge_inner": (255, 184, 34, 255),
-        "badge_center_dot": False,
+        "halo_bloom": (255, 148, 0, 245),
+        "halo_mid": (255, 184, 28, 255),
+        "halo_core": (255, 236, 152, 255),
         "tbp_flag": TBPF_PAUSED,
         "tooltip": "LocalVoice PC · 正在识别处理...",
     },
@@ -75,6 +63,14 @@ _WM_SETICON = 0x0080
 _ICON_SMALL = 0
 _ICON_BIG = 1
 _SMTO_ABORTIFHUNG = 0x0002
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
+_SWP_REFRESH_ICON_FLAGS = (
+    _SWP_NOSIZE | _SWP_NOMOVE | _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED
+)
 _SM_CXICON = 11
 _SM_CXSMICON = 49
 _ICON_SEND_TIMEOUT_MS = 100
@@ -97,6 +93,22 @@ def get_state_tooltip(state: str | None) -> str:
 
 def get_state_tbp_flag(state: str | None) -> int:
     return int(STATE_STYLES[normalize_icon_state(state)]["tbp_flag"])
+
+
+def set_process_app_user_model_id(app_id: str = "LocalVoice.PC.Desktop") -> bool:
+    """Assign explicit AppUserModelID so Windows 11 renders live WM_SETICON on the taskbar."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.c_wchar_p]
+        shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
+        hr = shell32.SetCurrentProcessExplicitAppUserModelID(str(app_id))
+        return hr == 0
+    except Exception:
+        return False
 
 
 def _crop_and_square(img: Image.Image) -> Image.Image:
@@ -136,7 +148,7 @@ def load_base_icon_image() -> Image.Image:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=56, fill=(14, 18, 34, 255))
-    draw.ellipse((56, 56, size - 56, size - 56), outline=(56, 224, 104, 230), width=12)
+    draw.ellipse((56, 56, size - 56, size - 56), outline=(52, 232, 108, 230), width=12)
     return _crop_and_square(img)
 
 
@@ -147,7 +159,7 @@ def render_status_icon(
     *,
     variant: str = "taskbar",
 ) -> Image.Image:
-    """Render a supersampled RGBA icon with a luminous status ring behind the base squircle."""
+    """Render a supersampled RGBA icon with a lush multi-layer glowing halo behind the squircle."""
     norm_state = normalize_icon_state(state)
     style = STATE_STYLES[norm_state]
     target_size = max(16, int(size))
@@ -156,74 +168,65 @@ def render_status_icon(
     canvas = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
 
     if variant == "tray":
-        glow_layer = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        ImageDraw.Draw(glow_layer).rounded_rectangle(
-            (10, 10, 246, 246), radius=58, fill=style["outer_glow"]
+        # Wide soft outer bloom (falls smoothly to 0 alpha well before canvas edge)
+        bloom = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+        ImageDraw.Draw(bloom).rounded_rectangle(
+            (20, 20, 236, 236), radius=64, fill=style["halo_bloom"]
         )
-        glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=3.5))
-        canvas = Image.alpha_composite(canvas, glow_layer)
+        canvas = Image.alpha_composite(canvas, bloom.filter(ImageFilter.GaussianBlur(radius=8)))
 
-        ring_layer = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(ring_layer)
-        draw.rounded_rectangle((12, 12, 244, 244), radius=57, fill=style["ring_outer"])
-        draw.rounded_rectangle((17, 17, 239, 239), radius=52, fill=style["ring_inner"])
-        draw.rounded_rectangle((32, 32, 224, 224), radius=42, fill=(6, 10, 22, 225))
-        canvas = Image.alpha_composite(canvas, ring_layer)
+        # Bright radiant corona
+        corona = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+        ImageDraw.Draw(corona).rounded_rectangle(
+            (26, 26, 230, 230), radius=58, fill=style["halo_mid"]
+        )
+        canvas = Image.alpha_composite(canvas, corona.filter(ImageFilter.GaussianBlur(radius=2.0)))
 
-        icon_side = 184
-        offset = 36
+        # Inner highlight rim + dark contact lip
+        rim = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+        rim_draw = ImageDraw.Draw(rim)
+        rim_draw.rounded_rectangle((36, 36, 220, 220), radius=48, fill=style["halo_core"])
+        rim_draw.rounded_rectangle((44, 44, 212, 212), radius=42, fill=(6, 10, 20, 235))
+        canvas = Image.alpha_composite(canvas, rim)
+
+        icon_side = 162
+        offset = 47
     else:
-        glow_layer = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        ImageDraw.Draw(glow_layer).rounded_rectangle(
-            (18, 18, 238, 238), radius=56, fill=style["outer_glow"]
+        # Layer 1: Wide soft outer bloom (28px margin >= 2*sigma, silky fade with zero clipping)
+        bloom = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+        ImageDraw.Draw(bloom).rounded_rectangle(
+            (28, 28, 228, 228), radius=68, fill=style["halo_bloom"]
         )
-        glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=6))
-        canvas = Image.alpha_composite(canvas, glow_layer)
+        canvas = Image.alpha_composite(canvas, bloom.filter(ImageFilter.GaussianBlur(radius=14)))
 
-        ring_layer = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(ring_layer)
-        draw.rounded_rectangle((18, 18, 238, 238), radius=54, fill=style["ring_outer"])
-        draw.rounded_rectangle((22, 22, 234, 234), radius=50, fill=style["ring_inner"])
-        draw.rounded_rectangle((26, 26, 230, 230), radius=47, fill=style["rim_highlight"])
-        draw.rounded_rectangle((30, 30, 226, 226), radius=44, fill=(6, 10, 22, 225))
-        canvas = Image.alpha_composite(canvas, ring_layer)
+        # Layer 2: Radiant mid aura
+        mid = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+        ImageDraw.Draw(mid).rounded_rectangle(
+            (30, 30, 226, 226), radius=64, fill=style["halo_mid"]
+        )
+        canvas = Image.alpha_composite(canvas, mid.filter(ImageFilter.GaussianBlur(radius=7)))
 
-        icon_side = 190
-        offset = 33
+        # Layer 3: Bright inner corona hugging the squircle
+        core = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+        ImageDraw.Draw(core).rounded_rectangle(
+            (36, 36, 220, 220), radius=56, fill=style["halo_core"]
+        )
+        canvas = Image.alpha_composite(canvas, core.filter(ImageFilter.GaussianBlur(radius=2.5)))
+
+        # Layer 4: Subtle dark contact lip for floating depth
+        lip = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+        ImageDraw.Draw(lip).rounded_rectangle(
+            (46, 46, 210, 210), radius=42, fill=(6, 10, 20, 235)
+        )
+        canvas = Image.alpha_composite(canvas, lip)
+
+        icon_side = 158
+        offset = 49
 
     prepared_base = _crop_and_square(base_icon).resize(
         (icon_side, icon_side), Image.Resampling.LANCZOS
     )
     canvas.paste(prepared_base, (offset, offset), prepared_base)
-
-    if target_size != canvas_size:
-        canvas = canvas.resize((target_size, target_size), Image.Resampling.LANCZOS)
-    return canvas
-
-
-def render_overlay_badge_icon(state: str, size: int = 32) -> Image.Image:
-    """Render a crisp circular status badge for Windows taskbar SetOverlayIcon."""
-    norm_state = normalize_icon_state(state)
-    style = STATE_STYLES[norm_state]
-    target_size = max(16, int(size))
-
-    canvas_size = 128
-    canvas = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(canvas)
-
-    # Dark obsidian outer halo keeps the badge crisp on both dark & light taskbar icons.
-    draw.ellipse((6, 6, 122, 122), fill=(10, 14, 24, 248))
-    draw.ellipse((16, 16, 112, 112), fill=style["badge_outer"])
-    draw.ellipse((24, 24, 104, 104), fill=style["badge_inner"])
-
-    # Top-left glossy specular highlight for Liquid Prism consistency.
-    specular = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-    ImageDraw.Draw(specular).ellipse((34, 28, 70, 56), fill=(255, 255, 255, 115))
-    canvas = Image.alpha_composite(canvas, specular)
-
-    # Crisp white inner REC core dot so recording is unmistakable at a glance.
-    if style.get("badge_center_dot"):
-        ImageDraw.Draw(canvas).ellipse((48, 48, 80, 80), fill=(255, 255, 255, 245))
 
     if target_size != canvas_size:
         canvas = canvas.resize((target_size, target_size), Image.Resampling.LANCZOS)
@@ -273,6 +276,16 @@ def _init_win32() -> bool:
             ctypes.POINTER(ctypes.c_size_t),
         ]
         user32.SendMessageTimeoutW.restype = ctypes.c_size_t
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
 
         _CTYPES = ctypes
         _WINTYPES = wintypes
@@ -324,7 +337,7 @@ def destroy_hicon(hicon: int) -> None:
 
 
 def apply_window_hicons(hwnd: int, hicon_big: int, hicon_small: int) -> bool:
-    """Apply ICON_BIG and ICON_SMALL via SendMessageTimeoutW (non-blocking if hung)."""
+    """Apply ICON_BIG/ICON_SMALL and trigger non-activating frame refresh for DWM/Explorer."""
     if not hwnd or not _init_win32():
         return False
     ok = False
@@ -352,6 +365,16 @@ def apply_window_hicons(hwnd: int, hicon_big: int, hicon_small: int) -> bool:
                 _CTYPES.byref(res),
             )
             ok = bool(r_small) or ok
+        if ok:
+            _USER32.SetWindowPos(
+                _WINTYPES.HWND(hwnd),
+                None,
+                0,
+                0,
+                0,
+                0,
+                _SWP_REFRESH_ICON_FLAGS,
+            )
     except Exception:
         return False
     return ok
@@ -463,7 +486,8 @@ class _Win32TaskbarBridge:
             self.close()
             return False
 
-    def apply(self, hwnd: int, tbp_flag: int, overlay_hicon: int, description: str) -> bool:
+    def apply(self, hwnd: int, tbp_flag: int, description: str = "") -> bool:
+        """Apply taskbar progress backlight color and ensure no corner overlay dot is shown."""
         if not hwnd:
             return False
         if self._ptr is None and not self.init():
@@ -473,9 +497,7 @@ class _Win32TaskbarBridge:
             hr_val = 0
             if tbp_flag != TBPF_NOPROGRESS:
                 hr_val = self._set_progress_value(self._ptr, hwnd, 100, 100)
-            hr_ov = self._set_overlay_icon(
-                self._ptr, hwnd, int(overlay_hicon or 0), str(description or "")
-            )
+            hr_ov = self._set_overlay_icon(self._ptr, hwnd, 0, "")
             return hr_state == 0 and hr_val == 0 and hr_ov == 0
         except Exception:
             return False
@@ -516,16 +538,14 @@ class StatusIconBundle:
     state: str
     taskbar_img: Image.Image
     tray_img: Image.Image
-    overlay_img: Image.Image
     hicon_big: int
     hicon_small: int
-    hicon_overlay: int
     tbp_flag: int
     tooltip: str
 
 
 class StatusIconController:
-    """Caches status icons & HICONs and updates taskbar (ITaskbarList3 + HICON) & tray."""
+    """Caches halo status icons & HICONs and updates taskbar (HICON + ITaskbarList3) & tray."""
 
     def __init__(
         self,
@@ -533,7 +553,7 @@ class StatusIconController:
         *,
         create_hicons: bool | None = None,
         window_applier: Callable[[int, int, int], Any] | None = None,
-        taskbar_applier: Callable[[int, int, int, str], Any] | None = None,
+        taskbar_applier: Callable[[int, int, str], Any] | None = None,
     ) -> None:
         self._base_icon = _crop_and_square(base_icon) if base_icon is not None else None
         self._use_hicons = (sys.platform == "win32") if create_hicons is None else bool(create_hicons)
@@ -570,18 +590,14 @@ class StatusIconController:
             base = self._ensure_base_icon()
             taskbar_img = render_status_icon(base, norm, self._big_size, variant="taskbar")
             tray_img = render_status_icon(base, norm, self._small_size, variant="tray")
-            overlay_img = render_overlay_badge_icon(norm, size=max(24, self._small_size))
             hicon_big = create_hicon_from_image(taskbar_img) if self._use_hicons else 0
             hicon_small = create_hicon_from_image(tray_img) if self._use_hicons else 0
-            hicon_overlay = create_hicon_from_image(overlay_img) if self._use_hicons else 0
             bundle = StatusIconBundle(
                 state=norm,
                 taskbar_img=taskbar_img,
                 tray_img=tray_img,
-                overlay_img=overlay_img,
                 hicon_big=hicon_big,
                 hicon_small=hicon_small,
-                hicon_overlay=hicon_overlay,
                 tbp_flag=get_state_tbp_flag(norm),
                 tooltip=get_state_tooltip(norm),
             )
@@ -697,13 +713,9 @@ class StatusIconController:
                         pass
                     try:
                         if self._taskbar_applier is not None:
-                            self._taskbar_applier(
-                                hwnd, bundle.tbp_flag, bundle.hicon_overlay, bundle.tooltip
-                            )
+                            self._taskbar_applier(hwnd, bundle.tbp_flag, bundle.tooltip)
                         elif bridge is not None:
-                            bridge.apply(
-                                hwnd, bundle.tbp_flag, bundle.hicon_overlay, bundle.tooltip
-                            )
+                            bridge.apply(hwnd, bundle.tbp_flag, bundle.tooltip)
                     except Exception:
                         pass
 
@@ -751,11 +763,6 @@ class StatusIconController:
                     destroy_hicon(bundle.hicon_big)
                 if bundle.hicon_small and bundle.hicon_small != bundle.hicon_big:
                     destroy_hicon(bundle.hicon_small)
-                if bundle.hicon_overlay and bundle.hicon_overlay not in (
-                    bundle.hicon_big,
-                    bundle.hicon_small,
-                ):
-                    destroy_hicon(bundle.hicon_overlay)
 
 
 def create_tray_icon(

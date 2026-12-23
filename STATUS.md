@@ -12,7 +12,7 @@ Updated: 2026-12-23
   - **简易模式 (`simple`)**: Clean 2-card choice between **「精简流式」** (`paraformer_streaming` + live cursor typing + 1.8s auto-stop) and **「精确模式」** (`qwen3_17b_vulkan` + 1.8s auto-stop & paste).
   - **专业模式 (`pro`)**: Full 3-tab tinkerer workspace with all 8 models, Vulkan toggle, ASR threads, VAD endpoint settings, hotkey/capture mode, hotwords & plugin packs, LLM presets/custom prompt/Base URL, privacy firewall.
 - **3. Bundled Lean Vulkan Runtime**: `vendor/vulkan_runtime/` (6 DLLs, `54.97 MB`, detached from `D:\软件\llama-cpp`).
-- `pytest -q`: **73 passed, 0 failed**; `node --check app.js`: exit 0.
+- `pytest -q`: **72 passed, 0 failed**; `node --check app.js`: exit 0.
 - Clean 4-tab Pro layout: **语音 (`console`) · 本地模型 (`models`) · API 接口 (`api`) · 设置 (`settings`)** (Simple mode still hides advanced tabs).
 - RTX 5090 / high-VRAM tier cards in **本地模型** (`FireRedASR2-LLM 8B`, `Whisper Large v3 Turbo`) with direct ModelScope / GitHub download links.
 - Forced standard `0-9` digits (`force_arabic_digits=True` default) & anti-drift LLM prompts: dual layer via deterministic `asr.normalize_arabic_digits()` + `llm.py` pure-ZH (`_POLISH_SYSTEM_PROMPTS_ZH`) / pure-EN prompts (`0-9` only, no `"Arabic numerals"` ambiguity, `normalize_output_digits()` converts `٠-٩`/`۰-۹`→`0-9`, `has_unexpected_arabic_script()` falls back safely to raw ASR text). Verified live on `gemma4:e2b` (`CLEAN`/`FORMAL` ZH & EN, `TRANSLATE_EN`).
@@ -22,14 +22,15 @@ Updated: 2026-12-23
   - Audio cue PCM/WAV in-memory caching + Windows `winsound.PlaySound(..., SND_MEMORY | SND_ASYNC)` (<1ms, zero PortAudio lock contention) + background `warmup_audio()`.
   - Staggered sequential ASR → Ollama warmup (avoids 7GB Vulkan startup stampede on 4GB 680M); `llm_changed` guard in `POST /api/config` avoids spurious Ollama warmups on unrelated toggles.
   - `GET /api/state` moved to `asyncio.to_thread` with short-TTL caches (`models_status` 3s, `ollama_status` 5s); frontend `CONSOLE_FAST_KEYS` optimistic partial re-render.
-  - **Unified Windows 11 Taskbar (`ITaskbarList3`) & Tray Status Indicators** (`src/localvoice_pc/status_icons.py`):
-    - Harmonized 3-state palette across taskbar progress bar/tint, taskbar corner overlay badge, window icon ring, and system tray icon:
-      - `idle`: Apple Emerald Green (`#24C44E` / `#38E068`, `TBPF_NORMAL`, tooltip `LocalVoice PC · 待机就绪`).
-      - `recording`: Vivid Crimson Red (`#E8182A` / `#FF3B30`, `TBPF_ERROR`, glossy badge with crisp white center REC core dot, tooltip `LocalVoice PC · 正在录音...`).
-      - `processing`: Warm Liquid Amber (`#F58200` / `#FFB31A`, `TBPF_PAUSED`, tooltip `LocalVoice PC · 正在识别处理...`).
-    - Pure-ctypes COM `ITaskbarList3` bridge (`SetProgressState` + `SetProgressValue(100, 100)` + `SetOverlayIcon`) solves Windows 11 XAML taskbar icon caching of `WM_SETICON` (with a single one-shot 450ms re-apply after Explorer registers the taskbar tab, and clean clear on exit).
-    - Zero-lag architecture: all 3 states pre-rendered once in memory (smooth Gaussian halo, zero edge clipping, separate taskbar/tray/overlay geometry) to native Win32 `HICON` handles via `CreateIconFromResourceEx` (zero temp `.ico` writes); `_FastWin32TrayIcon` reuses cached `HICON` via `NIM_MODIFY` (`NIF_ICON | NIF_TIP`); single coalescing worker thread (`set_state` <0.05ms).
-    - Verified live on packaged `LocalVoicePC.exe`: cold start `/api/health` `2509 ms`, `/api/state` `25 ms` cached, `POST /api/record/start` `215 ms`, `POST /api/record/cancel` `61 ms`, and `WM_GETICON` switches cleanly across `idle` → `recording` → `idle`.
+  - **Unified Windows 11 Glowing-Halo Taskbar & Tray Indicators** (`src/localvoice_pc/status_icons.py`):
+    - Replaced corner overlay dot with a lush multi-layered glowing halo behind the tight-cropped `Liquid Prism Orb` squircle, harmonized across taskbar icon, bottom progress backlight, window icon, and system tray icon:
+      - `idle`: Apple Emerald Green bloom/corona (`#20D658` / `#34E86C`, `TBPF_NORMAL`, tooltip `LocalVoice PC · 待机就绪`).
+      - `recording`: Vivid Crimson Red bloom/corona (`#FF2030` / `#FF3834`, `TBPF_ERROR`, tooltip `LocalVoice PC · 正在录音...`).
+      - `processing`: Warm Liquid Amber bloom/corona (`#FF9400` / `#FFB81C`, `TBPF_PAUSED`, tooltip `LocalVoice PC · 正在识别处理...`).
+    - Calls `SetCurrentProcessExplicitAppUserModelID("LocalVoice.PC.Desktop")` before window creation so Windows 11 detaches the taskbar button from `LocalVoice PC.lnk`'s static icon cache and renders the live glowing-halo `WM_SETICON`, refreshed with non-activating `SetWindowPos(SWP_FRAMECHANGED)`.
+    - Pairs with native COM `ITaskbarList3` progress backlight (`SetProgressState` + `SetProgressValue(100, 100)`, with `SetOverlayIcon(hwnd, 0, "")` so zero dot sits on top of the icon).
+    - Zero-lag architecture: all 3 states pre-rendered once in memory (smooth Gaussian multi-layer bloom, zero edge clipping) to native Win32 `HICON` handles via `CreateIconFromResourceEx` (zero temp `.ico` writes); `_FastWin32TrayIcon` reuses cached `HICON` via `NIM_MODIFY` (`NIF_ICON | NIF_TIP`); single coalescing worker thread (`set_state` <0.05ms).
+    - Verified live on packaged `LocalVoicePC.exe`: cold start `/api/health` `2552 ms`, `/api/state` `25 ms` cached, `POST /api/record/start` `82 ms`, `POST /api/record/cancel` `55 ms`, and `WM_GETICON` switches cleanly across `idle` → `recording` → `idle`.
   - Icon matched to Android `local-voice-ime` `432x432` **Liquid Prism Orb** (tight-framed inside Apple continuous squircle, multi-size `.ico`, desktop shortcut points to external `assets/localvoice.ico`, tray + header `logo.png`).
 - Security audit & hardening (Claude / OpenAI / Google standards):
   - All 22 live API routes verified (`POST /api/llm/test` `762.1ms / 21.0 tok/s`, Ollama Vulkan `377.3 MB`).
@@ -45,7 +46,7 @@ Updated: 2026-12-23
 - Continuous call mode hardened: `idle_timeout_ms=0` in continuous mode, mic reopen 3× retry, `Right Alt` `0.45s` debounce, `continuous_active` / `last_continuous_event` diagnostics in `/api/state`.
 
 ## Next Version Plan
-1. ~~**托盘 / 任务栏录音红圈指示**~~ ✅ 已完成（Windows 11 原生 `ITaskbarList3` 任务栏底条/整格染色 + 右下角高对比徽标 + 窗口/托盘四处统一：待机翡翠绿 / 录音绯红带白点 / 处理琥珀，纯内存 `HICON` 零磁盘 IO + 异步合并线程零卡顿）。
+1. ~~**托盘 / 任务栏录音红圈指示**~~ ✅ 已完成（无角标圆点，图标后方多层柔和光晕 + AUMID 解绑 `.lnk` 缓存 + `SetWindowPos(SWP_FRAMECHANGED)` + `ITaskbarList3` 底部柔光背衬：待机翡翠绿 / 录音绯红 / 处理琥珀，纯内存 `HICON` 零磁盘 IO + 异步合并线程零卡顿）。
 2. **软件内统一语音意图路由（`IntentRouter`）**：短词快判 + 本地 `gemma4:e2b`（关思考模式输出白名单 JSON）：
    - 软件内控制：切润色模式/开关、切已下载模型、开关连续通话/调停顿时长、切简易/专业模式（Toast 反馈）。
    - 外部编辑指令：换行、撤回刚才那句、删除上一段、选中文本改写/删除；`发送` / `清空` 放独立开关默认关闭。

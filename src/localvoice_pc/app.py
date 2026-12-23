@@ -13,7 +13,12 @@ import uvicorn
 
 from .config import DEFAULT_HOST, DEFAULT_PORT
 from .server import VoiceController, create_app
-from .status_icons import StatusIconController, create_tray_icon, get_state_tooltip
+from .status_icons import (
+    StatusIconController,
+    create_tray_icon,
+    get_state_tooltip,
+    set_process_app_user_model_id,
+)
 
 
 def _wait_until_ready(url: str, timeout_sec: float = 8.0) -> bool:
@@ -70,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     server_thread.start()
     _wait_until_ready(url)
 
+    set_process_app_user_model_id("LocalVoice.PC.Desktop")
     import webview
 
     status_icons = StatusIconController()
