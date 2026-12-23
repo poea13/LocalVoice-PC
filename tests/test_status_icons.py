@@ -59,11 +59,15 @@ def test_render_status_icon_modes_and_dimensions() -> None:
     assert "识别" in get_state_tooltip("processing")
 
 
-def test_full_size_internal_radial_glow_colors_and_gradient() -> None:
+def test_idle_preserves_original_and_active_states_glow() -> None:
     base = load_base_icon_image()
+    orig64 = base.resize((64, 64), Image.Resampling.LANCZOS)
     idle_img = render_status_icon(base, "idle", 64, variant="taskbar")
     rec_img = render_status_icon(base, "recording", 64, variant="taskbar")
     proc_img = render_status_icon(base, "processing", 64, variant="taskbar")
+
+    # Idle stays 100% untouched original icon (zero unwanted tinting).
+    assert idle_img.tobytes() == orig64.tobytes()
 
     # Zero shrinkage: opaque bounding box keeps full original icon size (>= 56 / 64 px).
     for img in (idle_img, rec_img, proc_img):
@@ -76,31 +80,21 @@ def test_full_size_internal_radial_glow_colors_and_gradient() -> None:
     inner_pts = corner_pts + [(10, 32), (53, 32)]
     mid_pts = [(22, 32), (41, 32), (32, 22), (32, 41)]
 
-    ir, ig, ib = _mean_pts_rgb(idle_img, inner_pts)
     rr, rg, rb = _mean_pts_rgb(rec_img, inner_pts)
     pr, pg, pb = _mean_pts_rgb(proc_img, inner_pts)
 
-    assert ig > ir * 1.35 and ig > ib * 1.15, (
-        f"idle interior should be emerald green, got RGB=({ir:.1f},{ig:.1f},{ib:.1f})"
-    )
     assert rr > rb * 1.6 and rr > rg * 1.4, (
         f"recording interior should be vivid red, got RGB=({rr:.1f},{rg:.1f},{rb:.1f})"
     )
     assert pr > pg > pb, (
         f"processing interior should be warm amber, got RGB=({pr:.1f},{pg:.1f},{pb:.1f})"
     )
-    assert max(rr, rg, rb) > max(ir, ig, ib), (
-        f"recording glow peak ({max(rr, rg, rb):.1f}) should exceed idle ({max(ir, ig, ib):.1f})"
-    )
 
-    # True radial diffusion gradient: mid-orb glow is brighter than far corner glow.
-    for img in (idle_img, rec_img, proc_img):
+    # Active glow radiates from center outward (mid-orb brighter than far corners).
+    for img in (rec_img, proc_img):
         mid_l = _lum(_mean_pts_rgb(img, mid_pts))
         corner_l = _lum(_mean_pts_rgb(img, corner_pts))
         assert mid_l > corner_l, f"Expected radial gradient mid ({mid_l:.1f}) > corner ({corner_l:.1f})"
-
-    # Center orb remains opaque with crisp bright highlights.
-    for img in (idle_img, rec_img, proc_img):
         assert img.getpixel((32, 32))[3] > 240
         peak = max(
             _lum(img.getpixel((x, y))[:3])

@@ -17,7 +17,6 @@ from .status_icons import (
     StatusIconController,
     create_tray_icon,
     get_state_tooltip,
-    set_process_app_user_model_id,
 )
 
 
@@ -75,7 +74,6 @@ def main(argv: list[str] | None = None) -> int:
     server_thread.start()
     _wait_until_ready(url)
 
-    set_process_app_user_model_id("LocalVoice.PC.Desktop")
     import webview
 
     status_icons = StatusIconController()
@@ -129,6 +127,11 @@ def main(argv: list[str] | None = None) -> int:
             controller.start_recording()
 
     def _on_gui_ready() -> None:
+        # Wait until WinForms/WebView2 finishes Show() before sending any cross-thread WM_SETICON.
+        try:
+            window.events.shown.wait(timeout=5.0)
+        except Exception:
+            pass
         deadline = time.monotonic() + 3.0
         while not shutting_down.is_set() and time.monotonic() < deadline:
             native = getattr(window, "native", None)

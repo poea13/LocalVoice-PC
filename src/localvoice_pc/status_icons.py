@@ -163,13 +163,16 @@ def _render_internal_glow_icon(
     *,
     variant: str = "taskbar",
 ) -> Image.Image:
-    """Fill the full-size icon interior with a smooth center-outward diffusing radial glow."""
+    """Keep idle completely untouched; apply internal radial glow for active states."""
     norm_state = normalize_icon_state(state)
-    style = STATE_STYLES[norm_state]
     target_size = max(16, int(size))
     canvas_size = 256
 
     src = base_icon.convert("RGBA")
+    if norm_state == "idle":
+        return src.resize((target_size, target_size), Image.Resampling.LANCZOS) if src.size != (target_size, target_size) else src.copy()
+
+    style = STATE_STYLES[norm_state]
     if src.size != (canvas_size, canvas_size):
         src = src.resize((canvas_size, canvas_size), Image.Resampling.LANCZOS)
 
@@ -331,7 +334,7 @@ def destroy_hicon(hicon: int) -> None:
 
 
 def apply_window_hicons(hwnd: int, hicon_big: int, hicon_small: int) -> bool:
-    """Apply ICON_BIG/ICON_SMALL and trigger non-activating frame refresh for DWM/Explorer."""
+    """Apply ICON_BIG/ICON_SMALL via bounded SendMessageTimeoutW (never blocks UI thread)."""
     if not hwnd or not _init_win32():
         return False
     ok = False
@@ -359,16 +362,6 @@ def apply_window_hicons(hwnd: int, hicon_big: int, hicon_small: int) -> bool:
                 _CTYPES.byref(res),
             )
             ok = bool(r_small) or ok
-        if ok:
-            _USER32.SetWindowPos(
-                _WINTYPES.HWND(hwnd),
-                None,
-                0,
-                0,
-                0,
-                0,
-                _SWP_REFRESH_ICON_FLAGS,
-            )
     except Exception:
         return False
     return ok
@@ -661,73 +654,60 @@ class StatusIconController:
             self._cond.notify_all()
 
     def _worker_loop(self) -> None:
-        bridge: _Win32TaskbarBridge | None = None
-        if self._use_hicons and self._taskbar_applier is None:
-            bridge = _Win32TaskbarBridge()
-            bridge.init()
-
-        try:
-            while True:
-                with self._cond:
-                    while not self._closed:
-                        state = self._pending_state
-                        hwnd = self._hwnd
-                        tray = self._tray_icon
-                        key = (state, hwnd, tray is not None)
-                        if key != self._applied_tuple and (hwnd or tray is not None):
-                            break
-                        if self._reapply_at is not None and hwnd:
-                            remaining = self._reapply_at - time.monotonic()
-                            if remaining <= 0:
-                                self._reapply_at = None
-                                break
-                            self._cond.wait(timeout=remaining)
-                            continue
-                        self._cond.wait()
-                    if self._closed:
-                        if bridge is not None and self._last_hwnd_seen:
-                            bridge.clear(self._last_hwnd_seen)
-                        return
+        while True:
+            with self._cond:
+                while not self._closed:
                     state = self._pending_state
                     hwnd = self._hwnd
                     tray = self._tray_icon
                     key = (state, hwnd, tray is not None)
+                    if key != self._applied_tuple and (hwnd or tray is not None):
+                        break
+                    if self._reapply_at is not None and hwnd:
+                        remaining = self._reapply_at - time.monotonic()
+                        if remaining <= 0:
+                            self._reapply_at = None
+                            break
+                        self._cond.wait(timeout=remaining)
+                        continue
+                    self._cond.wait()
+                if self._closed:
+                    return
+                state = self._pending_state
+                hwnd = self._hwnd
+                tray = self._tray_icon
+                key = (state, hwnd, tray is not None)
 
-                try:
-                    bundle = self.get_bundle(state)
-                except Exception:
-                    with self._cond:
-                        self._applied_tuple = key
-                    continue
-
-                if hwnd:
-                    try:
-                        self._window_applier(hwnd, bundle.hicon_big, bundle.hicon_small)
-                    except Exception:
-                        pass
-                    try:
-                        if self._taskbar_applier is not None:
-                            self._taskbar_applier(hwnd, bundle.tbp_flag, bundle.tooltip)
-                        elif bridge is not None:
-                            bridge.apply(hwnd, bundle.tbp_flag, bundle.tooltip)
-                    except Exception:
-                        pass
-
-                if tray is not None:
-                    try:
-                        if hasattr(tray, "apply_cached_icon"):
-                            tray.apply_cached_icon(bundle.hicon_small, bundle.tooltip, bundle.tray_img)
-                        else:
-                            tray.icon = bundle.tray_img
-                            tray.title = bundle.tooltip
-                    except Exception:
-                        pass
-
+            try:
+                bundle = self.get_bundle(state)
+            except Exception:
                 with self._cond:
                     self._applied_tuple = key
-        finally:
-            if bridge is not None:
-                bridge.close()
+                continue
+
+            if hwnd:
+                try:
+                    self._window_applier(hwnd, bundle.hicon_big, bundle.hicon_small)
+                except Exception:
+                    pass
+                if self._taskbar_applier is not None:
+                    try:
+                        self._taskbar_applier(hwnd, bundle.tbp_flag, bundle.tooltip)
+                    except Exception:
+                        pass
+
+            if tray is not None:
+                try:
+                    if hasattr(tray, "apply_cached_icon"):
+                        tray.apply_cached_icon(bundle.hicon_small, bundle.tooltip, bundle.tray_img)
+                    else:
+                        tray.icon = bundle.tray_img
+                        tray.title = bundle.tooltip
+                except Exception:
+                    pass
+
+            with self._cond:
+                self._applied_tuple = key
 
     def close(self) -> None:
         with self._cond:
