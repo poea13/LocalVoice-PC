@@ -174,8 +174,10 @@ def test_controller_transition_breathing_preemption_and_idle_sleep() -> None:
         time.sleep(0.45)
         with lock:
             win_count_rec = sum(1 for _, tag in events if tag == "win")
+            tray_count_rec = sum(1 for _, tag in events if tag.startswith("tray:"))
         # Expect transition (48) + breathing frames (>=65 total over ~1.4s at 60fps)
         assert win_count_rec >= 65, f"Expected active 60fps transition+breathing frames, got {win_count_rec}"
+        assert tray_count_rec >= 40, f"Expected non-throttled tray updates (>=40), got {tray_count_rec}"
 
         # Switching back to idle must preempt promptly and settle to 0% idle sleep
         t_switch = time.monotonic()
@@ -311,3 +313,4 @@ def test_win32_hicon_creation_aumid_and_cleanup() -> None:
     finally:
         ctrl.close()
         ctrl.close()
+        assert ctrl._tray_worker is None or not ctrl._tray_worker.is_alive()

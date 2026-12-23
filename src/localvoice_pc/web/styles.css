@@ -749,7 +749,7 @@ button:disabled {
   width: 248px;
   height: 248px;
   cursor: pointer;
-  border-radius: 50%;
+  border-radius: 36px;
   outline: none;
   transition: transform var(--t-med) var(--ease-out);
 }

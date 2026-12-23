@@ -662,6 +662,10 @@ class StatusIconController:
         self._worker: threading.Thread | None = None
         self._prewarm_thread: threading.Thread | None = None
 
+        self._tray_cond = threading.Condition()
+        self._tray_pending: tuple[Any, int, str, Image.Image] | None = None
+        self._tray_worker: threading.Thread | None = None
+
     def _get_src_image(self, norm_state: str) -> Image.Image:
         img = self._state_src.get(norm_state)
         if img is None:
@@ -761,8 +765,7 @@ class StatusIconController:
 
         hue_path = _hue_path_for_pair(src_state, dst_state)
         frames: list[_TransitionFrame] = []
-        last_idx = len(TRANSITION_STEPS) - 1
-        for idx, (progress, angle_deg, breathe_scale) in enumerate(TRANSITION_STEPS):
+        for progress, angle_deg, breathe_scale in TRANSITION_STEPS:
             if self._closed:
                 break
             work_frame = _render_transition_work(
@@ -776,8 +779,7 @@ class StatusIconController:
                 breathe_scale,
                 dst_state=dst_state,
             )
-            reuse_small = frames[-1] if (idx % 2 == 1 and idx != last_idx and frames) else None
-            frames.append(self._pack_frame(work_frame, reuse_small=reuse_small))
+            frames.append(self._pack_frame(work_frame))
 
         with self._cache_lock:
             if self._closed or (src_state, dst_state) in self._transitions:
@@ -801,8 +803,7 @@ class StatusIconController:
                     break
                 phase = i / float(BREATH_FRAME_COUNT)
                 work_frame = _render_breath_work(work_img, work_arr, norm, phase)
-                reuse_small = frames[-1] if (i % 2 == 1 and frames) else None
-                frames.append(self._pack_frame(work_frame, reuse_small=reuse_small))
+                frames.append(self._pack_frame(work_frame))
             built_ok = not self._closed
         finally:
             with self._cache_lock:
@@ -921,6 +922,52 @@ class StatusIconController:
             self._ensure_worker_locked()
             self._cond.notify_all()
 
+    def _ensure_tray_worker_locked(self) -> None:
+        if self._closed:
+            return
+        if self._tray_worker is None or not self._tray_worker.is_alive():
+            self._tray_worker = threading.Thread(
+                target=self._tray_loop, daemon=True, name="localvoice-tray-worker"
+            )
+            self._tray_worker.start()
+
+    def _enqueue_tray(
+        self,
+        tray: Any,
+        hicon_small: int,
+        tooltip: str,
+        tray_img: Image.Image,
+    ) -> None:
+        if tray is None:
+            return
+        with self._tray_cond:
+            if self._closed:
+                return
+            self._tray_pending = (tray, hicon_small, tooltip, tray_img)
+            self._ensure_tray_worker_locked()
+            self._tray_cond.notify()
+
+    def _tray_loop(self) -> None:
+        while True:
+            with self._tray_cond:
+                while not self._closed and self._tray_pending is None:
+                    self._tray_cond.wait()
+                if self._closed:
+                    return
+                item = self._tray_pending
+                self._tray_pending = None
+            if item is None:
+                continue
+            tray, hicon_small, tooltip, tray_img = item
+            try:
+                if hasattr(tray, "apply_cached_icon"):
+                    tray.apply_cached_icon(hicon_small, tooltip, tray_img)
+                else:
+                    tray.icon = tray_img
+                    tray.title = tooltip
+            except Exception:
+                pass
+
     def _apply_targets(
         self,
         hwnd: int,
@@ -939,14 +986,7 @@ class StatusIconController:
             except Exception:
                 pass
         if update_tray and tray is not None:
-            try:
-                if hasattr(tray, "apply_cached_icon"):
-                    tray.apply_cached_icon(hicon_small, tooltip, tray_img)
-                else:
-                    tray.icon = tray_img
-                    tray.title = tooltip
-            except Exception:
-                pass
+            self._enqueue_tray(tray, hicon_small, tooltip, tray_img)
 
     def _worker_loop(self) -> None:
         while True:
@@ -987,8 +1027,6 @@ class StatusIconController:
                         last_idx = len(frames) - 1
                         t0 = time.perf_counter()
                         for idx, frame in enumerate(frames):
-                            update_small = (idx % 2 == 0) or (idx == last_idx)
-                            update_tray = (idx % 4 == 0) or (idx == last_idx)
                             self._apply_targets(
                                 hwnd,
                                 tray,
@@ -996,8 +1034,8 @@ class StatusIconController:
                                 frame.hicon_small,
                                 frame.tray_img,
                                 tooltip,
-                                update_small=update_small,
-                                update_tray=update_tray,
+                                update_small=True,
+                                update_tray=True,
                             )
                             deadline = t0 + (idx + 1) * TRANSITION_FRAME_SEC
                             remaining = deadline - time.perf_counter()
@@ -1085,8 +1123,6 @@ class StatusIconController:
                         t0 = time.perf_counter()
                         while True:
                             frame = loop_frames[tick % frame_count]
-                            update_small = (tick % 2 == 0)
-                            update_tray = (tick % 4 == 0)
                             self._apply_targets(
                                 hwnd,
                                 tray,
@@ -1094,8 +1130,8 @@ class StatusIconController:
                                 frame.hicon_small,
                                 frame.tray_img,
                                 tooltip,
-                                update_small=update_small,
-                                update_tray=update_tray,
+                                update_small=True,
+                                update_tray=True,
                             )
                             tick += 1
                             deadline = t0 + tick * BREATH_FRAME_SEC
@@ -1125,8 +1161,16 @@ class StatusIconController:
             worker = self._worker
             self._cond.notify_all()
 
+        with self._tray_cond:
+            self._tray_pending = None
+            tray_worker = self._tray_worker
+            self._tray_cond.notify_all()
+
         if worker is not None and worker.is_alive():
             worker.join(timeout=0.8)
+
+        if tray_worker is not None and tray_worker.is_alive():
+            tray_worker.join(timeout=0.8)
 
         prewarm = self._prewarm_thread
         if prewarm is not None and prewarm.is_alive():
