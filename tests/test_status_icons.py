@@ -1,8 +1,7 @@
-"""Tests for full-size transparent circular orb + 360° radiating halo icons."""
+"""Tests for full-size Liquid Prism icons filled with internal diffusing radial glow."""
 
 from __future__ import annotations
 
-import math
 import sys
 import threading
 import time
@@ -23,42 +22,18 @@ from localvoice_pc.status_icons import (
 )
 
 
-def _sample_ring_rgba(img: Image.Image, *, diagonal: bool = False) -> tuple[float, float, float, float]:
-    """Sample circular radial halo band around the orb (cardinal or diagonal at ~0.86 R)."""
-    w, h = img.size
-    cx, cy = w * 0.5, h * 0.5
-    rad = w * 0.43 if diagonal else w * 0.44
-    angles = (
-        (math.pi * 0.25, math.pi * 0.75, math.pi * 1.25, math.pi * 1.75)
-        if diagonal
-        else (0.0, math.pi * 0.5, math.pi, math.pi * 1.5)
-    )
-    pixels = [
-        img.getpixel((int(round(cx + rad * math.cos(a))), int(round(cy + rad * math.sin(a)))))
-        for a in angles
-    ]
+def _mean_pts_rgb(img: Image.Image, pts: list[tuple[int, int]]) -> tuple[float, float, float]:
+    pixels = [img.getpixel(pt) for pt in pts]
     n = float(len(pixels))
     return (
         sum(p[0] for p in pixels) / n,
         sum(p[1] for p in pixels) / n,
         sum(p[2] for p in pixels) / n,
-        sum(p[3] for p in pixels) / n,
     )
 
 
-def _mean_center_rgb(img: Image.Image) -> tuple[float, float, float, float]:
-    w, h = img.size
-    samples: list[tuple[int, int, int, int]] = []
-    for x in range(int(w * 0.35), int(w * 0.65)):
-        for y in range(int(h * 0.35), int(h * 0.65)):
-            samples.append(img.getpixel((x, y)))
-    n = float(len(samples))
-    return (
-        sum(p[0] for p in samples) / n,
-        sum(p[1] for p in samples) / n,
-        sum(p[2] for p in samples) / n,
-        sum(p[3] for p in samples) / n,
-    )
+def _lum(rgb: tuple[float, float, float]) -> float:
+    return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
 
 
 def test_render_status_icon_modes_and_dimensions() -> None:
@@ -84,47 +59,55 @@ def test_render_status_icon_modes_and_dimensions() -> None:
     assert "识别" in get_state_tooltip("processing")
 
 
-def test_360_circular_halo_symmetry_and_no_dark_square() -> None:
+def test_full_size_internal_radial_glow_colors_and_gradient() -> None:
     base = load_base_icon_image()
     idle_img = render_status_icon(base, "idle", 64, variant="taskbar")
     rec_img = render_status_icon(base, "recording", 64, variant="taskbar")
     proc_img = render_status_icon(base, "processing", 64, variant="taskbar")
 
-    for is_diag in (False, True):
-        ir, ig, ib, ia = _sample_ring_rgba(idle_img, diagonal=is_diag)
-        rr, rg, rb, ra = _sample_ring_rgba(rec_img, diagonal=is_diag)
-        pr, pg, pb, pa = _sample_ring_rgba(proc_img, diagonal=is_diag)
-
-        assert 40 <= ia <= 230, f"diag={is_diag} idle halo alpha={ia:.1f}"
-        assert ra > ia, f"diag={is_diag} recording ({ra:.1f}) should exceed idle ({ia:.1f})"
-        assert pa >= 40
-
-        assert ig > ir * 1.4 and ig > ib * 1.2, (
-            f"diag={is_diag} idle should be emerald green, got RGB=({ir:.1f},{ig:.1f},{ib:.1f})"
-        )
-        assert rr > rb * 1.8 and rr > rg * 1.8, (
-            f"diag={is_diag} recording should be red, got RGB=({rr:.1f},{rg:.1f},{rb:.1f})"
-        )
-        assert pr > pg > pb, (
-            f"diag={is_diag} processing should be amber, got RGB=({pr:.1f},{pg:.1f},{pb:.1f})"
-        )
-
-    # Outer corners and edges remain near-transparent (zero square box / zero clipping).
+    # Zero shrinkage: opaque bounding box keeps full original icon size (>= 56 / 64 px).
     for img in (idle_img, rec_img, proc_img):
-        assert img.getpixel((2, 2))[3] < 10
-        assert img.getpixel((61, 2))[3] < 10
-        assert img.getpixel((2, 61))[3] < 10
-        assert img.getpixel((61, 61))[3] < 10
-        assert img.getpixel((0, 32))[3] < 10
+        bbox = img.getbbox()
+        assert bbox is not None
+        assert (bbox[2] - bbox[0]) >= 56
+        assert (bbox[3] - bbox[1]) >= 56
 
-    # Center orb remains opaque & visually consistent across all 3 states.
-    ci = _mean_center_rgb(idle_img)
-    cr = _mean_center_rgb(rec_img)
-    cp = _mean_center_rgb(proc_img)
-    assert ci[3] > 240 and cr[3] > 240 and cp[3] > 240
-    for ch in range(3):
-        assert abs(ci[ch] - cr[ch]) < 8.0
-        assert abs(ci[ch] - cp[ch]) < 8.0
+    corner_pts = [(12, 12), (51, 12), (12, 51), (51, 51)]
+    inner_pts = corner_pts + [(10, 32), (53, 32)]
+    mid_pts = [(22, 32), (41, 32), (32, 22), (32, 41)]
+
+    ir, ig, ib = _mean_pts_rgb(idle_img, inner_pts)
+    rr, rg, rb = _mean_pts_rgb(rec_img, inner_pts)
+    pr, pg, pb = _mean_pts_rgb(proc_img, inner_pts)
+
+    assert ig > ir * 1.35 and ig > ib * 1.15, (
+        f"idle interior should be emerald green, got RGB=({ir:.1f},{ig:.1f},{ib:.1f})"
+    )
+    assert rr > rb * 1.6 and rr > rg * 1.4, (
+        f"recording interior should be vivid red, got RGB=({rr:.1f},{rg:.1f},{rb:.1f})"
+    )
+    assert pr > pg > pb, (
+        f"processing interior should be warm amber, got RGB=({pr:.1f},{pg:.1f},{pb:.1f})"
+    )
+    assert max(rr, rg, rb) > max(ir, ig, ib), (
+        f"recording glow peak ({max(rr, rg, rb):.1f}) should exceed idle ({max(ir, ig, ib):.1f})"
+    )
+
+    # True radial diffusion gradient: mid-orb glow is brighter than far corner glow.
+    for img in (idle_img, rec_img, proc_img):
+        mid_l = _lum(_mean_pts_rgb(img, mid_pts))
+        corner_l = _lum(_mean_pts_rgb(img, corner_pts))
+        assert mid_l > corner_l, f"Expected radial gradient mid ({mid_l:.1f}) > corner ({corner_l:.1f})"
+
+    # Center orb remains opaque with crisp bright highlights.
+    for img in (idle_img, rec_img, proc_img):
+        assert img.getpixel((32, 32))[3] > 240
+        peak = max(
+            _lum(img.getpixel((x, y))[:3])
+            for x in range(18, 46)
+            for y in range(18, 46)
+        )
+        assert peak > 180, f"Expected crisp center highlight peak > 180, got {peak:.1f}"
 
 
 def test_controller_nonblocking_coalescing_and_mock_apply() -> None:

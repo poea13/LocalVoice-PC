@@ -1,10 +1,12 @@
-"""Unified Liquid Prism circular radial-halo icons for Windows 11 taskbar & system tray.
+"""Unified Liquid Prism internal diffusing-glow icons for Windows 11 taskbar & system tray.
 
 Zero-lag architecture:
-- Keeps the original tight-cropped Liquid Prism Orb large and untouched — NO hard
-  borders, NO dark contact lips, NO rectangular taskbar progress box, NO corner dot.
-- Renders a mathematically smooth circular radiating glow (_render_circular_halo)
-  that softly diffuses outward from behind the icon to 0 alpha before canvas edges.
+- Preserves the exact 100% original assets/localvoice.png silhouette & size (zero
+  shrinkage, identical optical size to neighboring Windows 11 taskbar icons).
+- Fills the entire icon interior with a smooth center-outward diffusing radial glow
+  (illuminating the dark obsidian backdrop all the way to the corners and softly
+  blooming optically through the translucent glass orb). NO outer ring, NO hard border,
+  NO rectangular taskbar progress box, NO corner overlay dot.
 - Calls SetCurrentProcessExplicitAppUserModelID before window creation so Windows 11
   detaches the running taskbar button from any static .lnk icon cache.
 - Switches window/taskbar HICON via WM_SETICON + SetWindowPos(SWP_FRAMECHANGED)
@@ -36,26 +38,26 @@ TBPF_NORMAL = 0x2  # Green on Windows 10/11 taskbar
 TBPF_ERROR = 0x4   # Red on Windows 10/11 taskbar
 TBPF_PAUSED = 0x8  # Amber/Yellow on Windows 10/11 taskbar
 
-# Unified soft 360° circular radial glow behind the transparent-background circular orb
+# Full-interior diffusing radial glow palette (zero outer ring, zero box, zero overlay dot)
 STATE_STYLES: dict[str, dict[str, Any]] = {
     "idle": {
-        "halo_rgb": (46, 228, 108),
-        "taskbar_alpha": 215,
-        "tray_alpha": 230,
+        "glow_rgb": (34, 218, 102),
+        "bg_strength": 0.64,
+        "bloom_strength": 0.30,
         "tbp_flag": TBPF_NOPROGRESS,
         "tooltip": "LocalVoice PC · 待机就绪",
     },
     "recording": {
-        "halo_rgb": (255, 42, 54),
-        "taskbar_alpha": 255,
-        "tray_alpha": 255,
+        "glow_rgb": (255, 38, 52),
+        "bg_strength": 0.92,
+        "bloom_strength": 0.50,
         "tbp_flag": TBPF_NOPROGRESS,
         "tooltip": "LocalVoice PC · 正在录音...",
     },
     "processing": {
-        "halo_rgb": (255, 174, 24),
-        "taskbar_alpha": 225,
-        "tray_alpha": 235,
+        "glow_rgb": (255, 168, 22),
+        "bg_strength": 0.74,
+        "bloom_strength": 0.36,
         "tbp_flag": TBPF_NOPROGRESS,
         "tooltip": "LocalVoice PC · 正在识别处理...",
     },
@@ -128,7 +130,7 @@ def _crop_and_square(img: Image.Image) -> Image.Image:
 
 
 def load_base_icon_image() -> Image.Image:
-    """Locate and tightly crop the base Liquid Prism squircle icon."""
+    """Locate the original Liquid Prism icon preserving its exact framing & size."""
     meipass = getattr(sys, "_MEIPASS", None)
     candidates: list[Path] = []
     if meipass:
@@ -141,67 +143,77 @@ def load_base_icon_image() -> Image.Image:
         if cand.exists():
             try:
                 with Image.open(cand) as opened:
-                    return _crop_and_square(opened)
+                    return opened.convert("RGBA")
             except Exception:
                 pass
 
-    # Programmatic fallback so icon setup never fails even if assets are missing.
+    # Programmatic fallback matching standard 16/512 framing.
     size = 256
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=56, fill=(14, 18, 34, 255))
     draw.ellipse((56, 56, size - 56, size - 56), outline=(52, 232, 108, 230), width=12)
-    return _crop_and_square(img)
+    return img
 
 
-def _extract_circular_orb(base_icon: Image.Image, radius_ratio: float = 0.806) -> Image.Image:
-    """Cut out the circular Liquid Prism glass orb cleanly so the outer dark square is transparent."""
-    sq = _crop_and_square(base_icon)
-    arr = np.array(sq, dtype=np.float32)
-    h, w = arr.shape[:2]
-    cx, cy = w * 0.5, h * 0.5
-    yy, xx = np.meshgrid(
-        np.arange(h, dtype=np.float32) + 0.5,
-        np.arange(w, dtype=np.float32) + 0.5,
-        indexing="ij",
-    )
-    r = np.hypot(xx - cx, yy - cy)
-    orb_r = (min(w, h) * 0.5) * float(radius_ratio)
-    feather = max(1.5, min(w, h) * 0.005)
-    mask = np.clip((orb_r + feather - r) / (2.0 * feather), 0.0, 1.0)
-    arr[:, :, 3] = np.clip(arr[:, :, 3] * mask, 0.0, 255.0)
-    orb = Image.fromarray(np.rint(arr).astype(np.uint8), mode="RGBA")
-    return _crop_and_square(orb)
-
-
-def _render_circular_halo(
-    canvas_size: int,
-    rgb: tuple[int, int, int],
-    peak_alpha: int,
-    inner_r: float,
-    outer_r: float,
+def _render_internal_glow_icon(
+    base_icon: Image.Image,
+    state: str,
+    size: int,
+    *,
+    variant: str = "taskbar",
 ) -> Image.Image:
-    """Render a perfectly circular soft radial glow fading smoothly to 0 alpha at outer_r."""
+    """Fill the full-size icon interior with a smooth center-outward diffusing radial glow."""
+    norm_state = normalize_icon_state(state)
+    style = STATE_STYLES[norm_state]
+    target_size = max(16, int(size))
+    canvas_size = 256
+
+    src = base_icon.convert("RGBA")
+    if src.size != (canvas_size, canvas_size):
+        src = src.resize((canvas_size, canvas_size), Image.Resampling.LANCZOS)
+
+    arr = np.array(src, dtype=np.float32) / 255.0
+    rgb = arr[:, :, :3]
+    alpha = arr[:, :, 3]  # Preserve exact original silhouette & size
+
+    lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+
     coords = np.arange(canvas_size, dtype=np.float32) + 0.5
     center = canvas_size * 0.5
     yy, xx = np.meshgrid(coords, coords, indexing="ij")
     r = np.hypot(xx - center, yy - center)
 
-    span = max(1e-3, float(outer_r - inner_r))
-    t = np.clip((r - inner_r) / span, 0.0, 1.0)
-    weight = np.where(
-        r <= inner_r,
-        1.0,
-        ((1.0 - t) ** 1.1) * (0.5 + 0.5 * np.cos(np.pi * t)),
-    )
-    weight = np.where(r >= outer_r, 0.0, weight)
+    g_core = np.exp(-((r / 106.0) ** 1.6))
+    g_fill = 0.34 + 0.66 * np.exp(-((r / 138.0) ** 1.75))
 
-    arr = np.empty((canvas_size, canvas_size, 4), dtype=np.uint8)
-    arr[:, :, 0] = int(rgb[0])
-    arr[:, :, 1] = int(rgb[1])
-    arr[:, :, 2] = int(rgb[2])
-    arr[:, :, 3] = np.rint(np.clip(weight * float(peak_alpha), 0.0, 255.0)).astype(np.uint8)
-    return Image.fromarray(arr, mode="RGBA")
+    bg_strength = float(style["bg_strength"])
+    bloom_strength = float(style["bloom_strength"])
+    if variant == "tray":
+        bg_strength = min(1.0, bg_strength * 1.08)
+
+    glow_vec = np.array(style["glow_rgb"], dtype=np.float32) / 255.0
+
+    # Layer 1: Illuminate dark obsidian interior & deep shadows all the way to the corners.
+    dark_mask = np.clip(1.0 - lum * 1.4, 0.0, 1.0) ** 1.15
+    bg_glow = glow_vec * (bg_strength * g_fill[:, :, None])
+    out = (
+        rgb * (1.0 - 0.55 * dark_mask[:, :, None] * bg_strength)
+        + bg_glow * (0.28 + 0.72 * dark_mask[:, :, None])
+    )
+
+    # Layer 2: Soft translucent optical Screen bloom radiating through the glass orb.
+    bloom = np.clip(glow_vec * (bloom_strength * g_core[:, :, None]), 0.0, 1.0)
+    out = 1.0 - (1.0 - np.clip(out, 0.0, 1.0)) * (1.0 - bloom)
+
+    out_rgba = np.empty((canvas_size, canvas_size, 4), dtype=np.float32)
+    out_rgba[:, :, :3] = np.clip(out, 0.0, 1.0)
+    out_rgba[:, :, 3] = alpha
+    result = Image.fromarray(np.rint(out_rgba * 255.0).astype(np.uint8), mode="RGBA")
+
+    if target_size != canvas_size:
+        result = result.resize((target_size, target_size), Image.Resampling.LANCZOS)
+    return result
 
 
 def render_status_icon(
@@ -210,42 +222,9 @@ def render_status_icon(
     size: int,
     *,
     variant: str = "taskbar",
-    orb_preextracted: bool = False,
 ) -> Image.Image:
-    """Render the transparent-background circular orb at full size with a 360° radiating halo."""
-    norm_state = normalize_icon_state(state)
-    style = STATE_STYLES[norm_state]
-    target_size = max(16, int(size))
-
-    canvas_size = 256
-    if variant == "tray":
-        canvas = _render_circular_halo(
-            canvas_size,
-            style["halo_rgb"],
-            style["tray_alpha"],
-            inner_r=92.0,
-            outer_r=127.5,
-        )
-        icon_side = 196
-        offset = 30
-    else:
-        canvas = _render_circular_halo(
-            canvas_size,
-            style["halo_rgb"],
-            style["taskbar_alpha"],
-            inner_r=96.0,
-            outer_r=127.5,
-        )
-        icon_side = 204
-        offset = 26
-
-    orb_img = base_icon if orb_preextracted else _extract_circular_orb(base_icon)
-    prepared_orb = orb_img.resize((icon_side, icon_side), Image.Resampling.LANCZOS)
-    canvas.paste(prepared_orb, (offset, offset), prepared_orb)
-
-    if target_size != canvas_size:
-        canvas = canvas.resize((target_size, target_size), Image.Resampling.LANCZOS)
-    return canvas
+    """Render the full-size Liquid Prism icon filled with a diffusing radial status glow."""
+    return _render_internal_glow_icon(base_icon, state, size, variant=variant)
 
 
 # ==================== Win32 HICON & ITaskbarList3 Helpers (64-bit safe) ====================
@@ -593,11 +572,7 @@ class StatusIconController:
 
     def _ensure_base_icon(self) -> Image.Image:
         if self._base_icon is None:
-            self._base_icon = _extract_circular_orb(load_base_icon_image())
-            self._orb_extracted = True
-        elif not getattr(self, "_orb_extracted", False):
-            self._base_icon = _extract_circular_orb(self._base_icon)
-            self._orb_extracted = True
+            self._base_icon = load_base_icon_image().resize((256, 256), Image.Resampling.LANCZOS)
         return self._base_icon
 
     def get_bundle(self, state: str | None) -> StatusIconBundle:
@@ -606,13 +581,9 @@ class StatusIconController:
             existing = self._bundles.get(norm)
             if existing is not None:
                 return existing
-            orb = self._ensure_base_icon()
-            taskbar_img = render_status_icon(
-                orb, norm, self._big_size, variant="taskbar", orb_preextracted=True
-            )
-            tray_img = render_status_icon(
-                orb, norm, self._small_size, variant="tray", orb_preextracted=True
-            )
+            base = self._ensure_base_icon()
+            taskbar_img = render_status_icon(base, norm, self._big_size, variant="taskbar")
+            tray_img = render_status_icon(base, norm, self._small_size, variant="tray")
             hicon_big = create_hicon_from_image(taskbar_img) if self._use_hicons else 0
             hicon_small = create_hicon_from_image(tray_img) if self._use_hicons else 0
             bundle = StatusIconBundle(
