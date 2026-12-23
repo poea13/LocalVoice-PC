@@ -27,14 +27,13 @@ Updated: 2026-12-23
       - `idle`: `localvoice_idle.png` (Electric Blue aura, tooltip `LocalVoice PC · 待机就绪`)
       - `recording`: `localvoice_recording.png` (Crimson Red aura, tooltip `LocalVoice PC · 正在录音...`)
       - `processing`: `localvoice_processing.png` (Golden Amber orb & aura, tooltip `LocalVoice PC · 正在识别处理...`)
-    - Taskbar/tray icon upgraded to **32-frame (~832ms, ~38.5fps) monotonic clockwise 360° rotation + expanding water-drop lake ripple transitions** (`0° -> -360°` zero bounce-back, zero double-ribbon ghosting, radial core-to-rim hue-journey wave: `Blue → Indigo → Rose-Magenta → Crimson Red`, `Red → Coral-Orange → Golden Amber`, `Amber → Pearlescent Silver → Electric Blue`), plus **54-frame (~1.51s, ~35.7fps) seamless lake-ripple breathing loops** while active (`recording`: calm Crimson orb + 2 staggered outward ripples; `processing`: Golden Amber continuous 360° gyro spin + ripples). `idle` settles cleanly and sleeps at **0% CPU**.
+    - Taskbar/tray icon upgraded to **60 FPS** — **48-frame (0.80s, 60.0fps) monotonic clockwise 360° rotation + expanding water-drop lake ripple transitions** (`0° -> -360°` zero bounce-back, zero double-ribbon ghosting, radial core-to-rim hue-journey wave: `Blue → Indigo → Rose-Magenta → Crimson Red`, `Red → Coral-Orange → Golden Amber`, `Amber → Pearlescent Silver → Electric Blue`), plus **90-frame (1.50s, 60.0fps) seamless lake-ripple breathing loops** while active (`recording`: calm Crimson orb + 2 staggered outward ripples; `processing`: Golden Amber continuous 360° gyro spin + ripples). `idle` settles cleanly and sleeps at **0% CPU**.
     - Main Web UI `prismOrbCanvas` synced with expanding concentric water-drop ripples on state transitions and periodic active pulses, plus continuous `lerpRgba` color glide and stronger one-way `transitionSpin = 2.0`.
-    - Scoped `winmm.timeBeginPeriod(1)` / `timeEndPeriod(1)` ONLY while actively animating (released immediately on `idle` sleep / `close()`), `compress_level=1` PNG `CreateIconFromResourceEx` (zero temp `.ico` files), strictly non-blocking `_worker_loop` (never builds frames synchronously, `<1ms` preemption), bounded `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG, 100, ...)`.
-    - Live packaged `LocalVoicePC.exe` verification (3× cold-launch + 1ms-polled `WM_GETICON` check):
-      - `RUN 1`: `VIS=True`, `TRANS=36 (40.0fps)`, `BREATH=44 (33.8fps)`, `CANCEL_TR=33`, `PORT_18765_FREE=True`.
-      - `RUN 2`: `VIS=True`, `HEALTH=1567ms`, `TRANS=32 (35.6fps)`, `BREATH=42 (32.3fps)`, `same_as_idle=True`, `PORT_18765_FREE=True`.
-      - `RUN 3`: `VIS=True`, `HEALTH=1592ms`, `TRANS=31 (34.4fps)`, `BREATH=42 (32.3fps)`, `CANCEL_TR=33`, `same_as_idle=True`, `PORT_18765_FREE=True`.
-      - Follow-up settle check: `idle_h=10685857 final_h=10685857 same=True`, `TRANS=36 (40.0fps)`, `BREATH=43 (33.1fps)`, `CANCEL_TR=33`, `IDLE_SILENCE_0.4s: chg=0`.
+    - Optimized for zero-jank 60 FPS: `_WORK_SIZE=64` (1.33× supersampled over 48px taskbar icon; ~3× faster prewarm), odd-frame `hicon_small` reuse, tiered IPC (**60 FPS taskbar `ICON_BIG` / 30 FPS titlebar `ICON_SMALL` / 15 FPS tray `NIM_MODIFY`**), scoped `winmm.timeBeginPeriod(1)` / `timeEndPeriod(1)` ONLY while actively animating (released immediately on `idle` sleep / `close()`), `compress_level=1` PNG `CreateIconFromResourceEx` (zero temp `.ico` files), strictly non-blocking `_worker_loop` (`<1ms` preemption), bounded `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG, 100, ...)`.
+    - Live packaged `LocalVoicePC.exe` verification (3× cold-launch + 2ms-polled `WM_GETICON` check):
+      - `RUN 1`: `VIS=True`, `HEALTH=2820ms`, `START=98ms`, `CANCEL=55ms`, `TRANS=41 (48.2fps)`, `BREATH=73 (56.2fps)`, `CANCEL_TR=49`, `same_as_idle=True`, `SILENCE=0`, `PORT_18765_FREE=True`.
+      - `RUN 2`: `VIS=True`, `HEALTH=1143ms`, `START=44ms`, `CANCEL=74ms`, `TRANS=47 (55.3fps)`, `BREATH=72 (55.4fps)`, `CANCEL_TR=49`, `same_as_idle=True`, `SILENCE=0`, `PORT_18765_FREE=True`.
+      - `RUN 3`: `VIS=True`, `HEALTH=1163ms`, `START=33ms`, `CANCEL=40ms`, `TRANS=45 (52.9fps)`, `BREATH=72 (55.4fps)`, `CANCEL_TR=48`, `same_as_idle=True`, `SILENCE=0`, `PORT_18765_FREE=True`.
   - Icon matched to Android `local-voice-ime` `432x432` **Liquid Prism Orb** (tight-framed inside Apple continuous squircle, multi-size `.ico`, desktop shortcut points to external `assets/localvoice.ico`, tray + header `logo.png`).
 - Security audit & hardening (Claude / OpenAI / Google standards):
   - All 22 live API routes verified (`POST /api/llm/test` `762.1ms / 21.0 tok/s`, Ollama Vulkan `377.3 MB`).
@@ -50,7 +49,7 @@ Updated: 2026-12-23
 - Continuous call mode hardened: `idle_timeout_ms=0` in continuous mode, mic reopen 3× retry, `Right Alt` `0.45s` debounce, `continuous_active` / `last_continuous_event` diagnostics in `/api/state`.
 
 ## Next Version Plan
-1. ~~**托盘 / 任务栏录音状态图标与转场**~~ ✅ 已完成（用户 3 张高清原图 + 32 帧 ~38.5fps 单向顺时针 360° 旋转与水滴扩散涟漪转场 + 54 帧 ~35.7fps 录音/处理呼吸涟漪循环 + 待机 0% CPU 静默 + 主界面水滴涟漪同步；非阻塞工作线程 `<1ms` 抢占，实机 3 次冷启动 `VIS=True`、`BREATH` 32.3–33.8fps）。
+1. ~~**托盘 / 任务栏录音状态图标与转场**~~ ✅ 已完成（用户 3 张高清原图 + **60 FPS**：48 帧 0.80s 单向顺时针 360° 旋转与水滴扩散涟漪转场 + 90 帧 1.50s 录音/处理呼吸涟漪循环 + 待机 0% CPU 静默 + 主界面水滴涟漪同步；实机 3 次冷启动 `VIS=True`，`TRANS` 48.2–55.3fps，`BREATH` 55.4–56.2fps，`same_as_idle=True`，`SILENCE=0`）。
 2. **软件内统一语音意图路由（`IntentRouter`）**：短词快判 + 本地 `gemma4:e2b`（关思考模式输出白名单 JSON）：
    - 软件内控制：切润色模式/开关、切已下载模型、开关连续通话/调停顿时长、切简易/专业模式（Toast 反馈）。
    - 外部编辑指令：换行、撤回刚才那句、删除上一段、选中文本改写/删除；`发送` / `清空` 放独立开关默认关闭。

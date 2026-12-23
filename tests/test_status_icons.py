@@ -62,9 +62,9 @@ def test_production_state_artworks_transparent_and_color_coded() -> None:
 
 
 def test_apple_transition_timing_monotonic_360_and_vibrant_hue_paths() -> None:
-    assert len(TRANSITION_STEPS) >= 30
+    assert len(TRANSITION_STEPS) >= 48
     fps = 1.0 / TRANSITION_FRAME_SEC
-    assert fps >= 30.0, f"Expected >=30 FPS transition, got {fps:.1f}"
+    assert fps >= 59.0, f"Expected 60 FPS transition, got {fps:.1f}"
     total_sec = len(TRANSITION_STEPS) * TRANSITION_FRAME_SEC
     assert 0.65 <= total_sec <= 1.05, f"Expected graceful 0.65..1.05s transition, got {total_sec:.3f}s"
 
@@ -110,8 +110,8 @@ def test_apple_transition_timing_monotonic_360_and_vibrant_hue_paths() -> None:
 
 
 def test_lake_ripple_breathing_loops_are_smooth_and_animated() -> None:
-    assert BREATH_FRAME_COUNT >= 30
-    assert (1.0 / BREATH_FRAME_SEC) >= 30.0
+    assert BREATH_FRAME_COUNT >= 90
+    assert (1.0 / BREATH_FRAME_SEC) >= 59.0
 
     for state in ("recording", "processing"):
         src = load_state_icon_image(state)
@@ -174,8 +174,8 @@ def test_controller_transition_breathing_preemption_and_idle_sleep() -> None:
         time.sleep(0.45)
         with lock:
             win_count_rec = sum(1 for _, tag in events if tag == "win")
-        # Expect transition (32) + breathing frames (>38 total)
-        assert win_count_rec >= 38, f"Expected active transition+breathing frames, got {win_count_rec}"
+        # Expect transition (48) + breathing frames (>=65 total over ~1.4s at 60fps)
+        assert win_count_rec >= 65, f"Expected active 60fps transition+breathing frames, got {win_count_rec}"
 
         # Switching back to idle must preempt promptly and settle to 0% idle sleep
         t_switch = time.monotonic()

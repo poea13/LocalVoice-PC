@@ -62,9 +62,9 @@ STATE_STYLES: dict[str, dict[str, str]] = {
     },
 }
 
-# Silky >=30fps transition (~832ms: 32 frames x 26ms ~= 38.5fps)
-TRANSITION_FRAME_COUNT = 32
-TRANSITION_FRAME_SEC = 0.026
+# Silky 60fps transition (0.800s: 48 frames x 1/60s = 60.0fps)
+TRANSITION_FRAME_COUNT = 48
+TRANSITION_FRAME_SEC = 1.0 / 60.0
 TRANSITION_PAIRS: tuple[tuple[str, str], ...] = (
     ("idle", "recording"),
     ("recording", "idle"),
@@ -73,17 +73,17 @@ TRANSITION_PAIRS: tuple[tuple[str, str], ...] = (
     ("idle", "processing"),
 )
 
-# Active-state seamless lake-ripple breathing loops (~1.51s: 54 frames x 28ms ~= 35.7fps)
+# Active-state seamless 60fps lake-ripple breathing loops (1.500s: 90 frames x 1/60s = 60.0fps)
 BREATH_STATES: tuple[str, ...] = ("recording", "processing")
-BREATH_FRAME_COUNT = 54
-BREATH_FRAME_SEC = 0.028
+BREATH_FRAME_COUNT = 90
+BREATH_FRAME_SEC = 1.0 / 60.0
 
 _STATE_RIPPLE_COLORS: dict[str, np.ndarray] = {
     "idle": np.array([0.35, 0.78, 1.0], dtype=np.float32),       # Electric Cyan-Blue
     "recording": np.array([1.0, 0.24, 0.42], dtype=np.float32),  # Luminous Crimson-Rose
     "processing": np.array([1.0, 0.78, 0.28], dtype=np.float32), # Radiant Golden Amber
 }
-_WORK_SIZE = 96
+_WORK_SIZE = 64
 
 
 def _apple_ease_in_out(u: float) -> float:
@@ -705,17 +705,38 @@ class StatusIconController:
     def _destroy_frame_list(self, frames: list[_TransitionFrame]) -> None:
         if not self._use_hicons:
             return
+        destroyed: set[int] = set()
         for f in frames:
-            if f.hicon_big:
-                destroy_hicon(f.hicon_big)
-            if f.hicon_small and f.hicon_small != f.hicon_big:
-                destroy_hicon(f.hicon_small)
+            for h in (f.hicon_big, f.hicon_small):
+                if h and h not in destroyed:
+                    destroy_hicon(h)
+                    destroyed.add(h)
 
-    def _pack_frame(self, work_frame: Image.Image) -> _TransitionFrame:
+    def _pack_frame(
+        self,
+        work_frame: Image.Image,
+        *,
+        reuse_small: _TransitionFrame | None = None,
+    ) -> _TransitionFrame:
         w = work_frame.size[0]
-        tb = work_frame if w == self._big_size else work_frame.resize((self._big_size, self._big_size), Image.Resampling.LANCZOS)
-        tr = work_frame if w == self._small_size else work_frame.resize((self._small_size, self._small_size), Image.Resampling.LANCZOS)
+        tb = (
+            work_frame
+            if w == self._big_size
+            else work_frame.resize((self._big_size, self._big_size), Image.Resampling.LANCZOS)
+        )
         h_big = create_hicon_from_image(tb) if self._use_hicons else 0
+        if reuse_small is not None:
+            return _TransitionFrame(
+                taskbar_img=tb,
+                tray_img=reuse_small.tray_img,
+                hicon_big=h_big,
+                hicon_small=reuse_small.hicon_small,
+            )
+        tr = (
+            work_frame
+            if w == self._small_size
+            else work_frame.resize((self._small_size, self._small_size), Image.Resampling.LANCZOS)
+        )
         h_small = create_hicon_from_image(tr) if self._use_hicons else 0
         return _TransitionFrame(taskbar_img=tb, tray_img=tr, hicon_big=h_big, hicon_small=h_small)
 
@@ -740,7 +761,8 @@ class StatusIconController:
 
         hue_path = _hue_path_for_pair(src_state, dst_state)
         frames: list[_TransitionFrame] = []
-        for progress, angle_deg, breathe_scale in TRANSITION_STEPS:
+        last_idx = len(TRANSITION_STEPS) - 1
+        for idx, (progress, angle_deg, breathe_scale) in enumerate(TRANSITION_STEPS):
             if self._closed:
                 break
             work_frame = _render_transition_work(
@@ -754,7 +776,8 @@ class StatusIconController:
                 breathe_scale,
                 dst_state=dst_state,
             )
-            frames.append(self._pack_frame(work_frame))
+            reuse_small = frames[-1] if (idx % 2 == 1 and idx != last_idx and frames) else None
+            frames.append(self._pack_frame(work_frame, reuse_small=reuse_small))
 
         with self._cache_lock:
             if self._closed or (src_state, dst_state) in self._transitions:
@@ -778,7 +801,8 @@ class StatusIconController:
                     break
                 phase = i / float(BREATH_FRAME_COUNT)
                 work_frame = _render_breath_work(work_img, work_arr, norm, phase)
-                frames.append(self._pack_frame(work_frame))
+                reuse_small = frames[-1] if (i % 2 == 1 and frames) else None
+                frames.append(self._pack_frame(work_frame, reuse_small=reuse_small))
             built_ok = not self._closed
         finally:
             with self._cache_lock:
@@ -906,11 +930,12 @@ class StatusIconController:
         tray_img: Image.Image,
         tooltip: str,
         *,
+        update_small: bool = True,
         update_tray: bool = True,
     ) -> None:
         if hwnd:
             try:
-                self._window_applier(hwnd, hicon_big, hicon_small)
+                self._window_applier(hwnd, hicon_big, hicon_small if update_small else 0)
             except Exception:
                 pass
         if update_tray and tray is not None:
@@ -954,7 +979,7 @@ class StatusIconController:
                 if should_transition or should_breathe:
                     timer_active = _begin_highres_timer()
 
-                # 1. Play silky 32-frame 360-deg + ripple transition (~38.5fps, preemptible in <1ms).
+                # 1. Play silky 48-frame 60fps 360-deg + ripple transition (preemptible in <1ms).
                 if should_transition and prev_state is not None:
                     frames = self._get_cached_transition_frames(prev_state, state)
                     if frames:
@@ -962,7 +987,8 @@ class StatusIconController:
                         last_idx = len(frames) - 1
                         t0 = time.perf_counter()
                         for idx, frame in enumerate(frames):
-                            update_tray = (idx % 2 == 0) or (idx == last_idx)
+                            update_small = (idx % 2 == 0) or (idx == last_idx)
+                            update_tray = (idx % 4 == 0) or (idx == last_idx)
                             self._apply_targets(
                                 hwnd,
                                 tray,
@@ -970,6 +996,7 @@ class StatusIconController:
                                 frame.hicon_small,
                                 frame.tray_img,
                                 tooltip,
+                                update_small=update_small,
                                 update_tray=update_tray,
                             )
                             deadline = t0 + (idx + 1) * TRANSITION_FRAME_SEC
@@ -1058,7 +1085,8 @@ class StatusIconController:
                         t0 = time.perf_counter()
                         while True:
                             frame = loop_frames[tick % frame_count]
-                            update_tray = (tick % 2 == 0)
+                            update_small = (tick % 2 == 0)
+                            update_tray = (tick % 4 == 0)
                             self._apply_targets(
                                 hwnd,
                                 tray,
@@ -1066,6 +1094,7 @@ class StatusIconController:
                                 frame.hicon_small,
                                 frame.tray_img,
                                 tooltip,
+                                update_small=update_small,
                                 update_tray=update_tray,
                             )
                             tick += 1
