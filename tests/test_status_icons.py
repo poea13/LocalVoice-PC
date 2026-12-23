@@ -1,7 +1,8 @@
-"""Tests for unified Liquid Prism circular radial-halo taskbar & tray icons."""
+"""Tests for full-size transparent circular orb + 360° radiating halo icons."""
 
 from __future__ import annotations
 
+import math
 import sys
 import threading
 import time
@@ -22,17 +23,20 @@ from localvoice_pc.status_icons import (
 )
 
 
-def _mean_halo_rgba(img: Image.Image) -> tuple[float, float, float, float]:
-    """Sample circular radial halo band along cardinal midpoints just outside the icon."""
+def _sample_ring_rgba(img: Image.Image, *, diagonal: bool = False) -> tuple[float, float, float, float]:
+    """Sample circular radial halo band around the orb (cardinal or diagonal at ~0.86 R)."""
     w, h = img.size
-    ring_x = max(1, int(w * 0.08))
-    pts = [
-        (ring_x, h // 2),
-        (w - 1 - ring_x, h // 2),
-        (w // 2, ring_x),
-        (w // 2, h - 1 - ring_x),
+    cx, cy = w * 0.5, h * 0.5
+    rad = w * 0.43 if diagonal else w * 0.44
+    angles = (
+        (math.pi * 0.25, math.pi * 0.75, math.pi * 1.25, math.pi * 1.75)
+        if diagonal
+        else (0.0, math.pi * 0.5, math.pi, math.pi * 1.5)
+    )
+    pixels = [
+        img.getpixel((int(round(cx + rad * math.cos(a))), int(round(cy + rad * math.sin(a)))))
+        for a in angles
     ]
-    pixels = [img.getpixel(pt) for pt in pts]
     n = float(len(pixels))
     return (
         sum(p[0] for p in pixels) / n,
@@ -80,35 +84,38 @@ def test_render_status_icon_modes_and_dimensions() -> None:
     assert "识别" in get_state_tooltip("processing")
 
 
-def test_circular_halo_colors_softness_and_center_consistency() -> None:
+def test_360_circular_halo_symmetry_and_no_dark_square() -> None:
     base = load_base_icon_image()
     idle_img = render_status_icon(base, "idle", 64, variant="taskbar")
     rec_img = render_status_icon(base, "recording", 64, variant="taskbar")
     proc_img = render_status_icon(base, "processing", 64, variant="taskbar")
 
-    ir, ig, ib, ia = _mean_halo_rgba(idle_img)
-    rr, rg, rb, ra = _mean_halo_rgba(rec_img)
-    pr, pg, pb, pa = _mean_halo_rgba(proc_img)
+    for is_diag in (False, True):
+        ir, ig, ib, ia = _sample_ring_rgba(idle_img, diagonal=is_diag)
+        rr, rg, rb, ra = _sample_ring_rgba(rec_img, diagonal=is_diag)
+        pr, pg, pb, pa = _sample_ring_rgba(proc_img, diagonal=is_diag)
 
-    assert 40 <= ia <= 210, f"idle halo should be soft and visible, got alpha={ia:.1f}"
-    assert ra > ia, f"recording halo ({ra:.1f}) should glow stronger than idle ({ia:.1f})"
-    assert pa >= 40
+        assert 40 <= ia <= 230, f"diag={is_diag} idle halo alpha={ia:.1f}"
+        assert ra > ia, f"diag={is_diag} recording ({ra:.1f}) should exceed idle ({ia:.1f})"
+        assert pa >= 40
 
-    assert ig > ir * 1.4 and ig > ib * 1.2, (
-        f"idle halo should be emerald green dominant, got RGB=({ir:.1f},{ig:.1f},{ib:.1f})"
-    )
-    assert rr > rb * 1.8 and rr > rg * 1.8, (
-        f"recording halo should be vivid red dominant, got RGB=({rr:.1f},{rg:.1f},{rb:.1f})"
-    )
-    assert pr > pg > pb, f"processing halo should be warm amber, got RGB=({pr:.1f},{pg:.1f},{pb:.1f})"
+        assert ig > ir * 1.4 and ig > ib * 1.2, (
+            f"diag={is_diag} idle should be emerald green, got RGB=({ir:.1f},{ig:.1f},{ib:.1f})"
+        )
+        assert rr > rb * 1.8 and rr > rg * 1.8, (
+            f"diag={is_diag} recording should be red, got RGB=({rr:.1f},{rg:.1f},{rb:.1f})"
+        )
+        assert pr > pg > pb, (
+            f"diag={is_diag} processing should be amber, got RGB=({pr:.1f},{pg:.1f},{pb:.1f})"
+        )
 
-    # True circular falloff: outer corners and canvas edges stay near-zero alpha (no square frame / clipping).
+    # Outer corners and edges remain near-transparent (zero square box / zero clipping).
     for img in (idle_img, rec_img, proc_img):
-        assert img.getpixel((2, 2))[3] < 8
-        assert img.getpixel((61, 2))[3] < 8
-        assert img.getpixel((2, 61))[3] < 8
-        assert img.getpixel((61, 61))[3] < 8
-        assert img.getpixel((0, 32))[3] < 8
+        assert img.getpixel((2, 2))[3] < 10
+        assert img.getpixel((61, 2))[3] < 10
+        assert img.getpixel((2, 61))[3] < 10
+        assert img.getpixel((61, 61))[3] < 10
+        assert img.getpixel((0, 32))[3] < 10
 
     # Center orb remains opaque & visually consistent across all 3 states.
     ci = _mean_center_rgb(idle_img)

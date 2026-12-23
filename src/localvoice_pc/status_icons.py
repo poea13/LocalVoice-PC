@@ -36,12 +36,12 @@ TBPF_NORMAL = 0x2  # Green on Windows 10/11 taskbar
 TBPF_ERROR = 0x4   # Red on Windows 10/11 taskbar
 TBPF_PAUSED = 0x8  # Amber/Yellow on Windows 10/11 taskbar
 
-# Unified soft circular radial glow palette (no rectangular taskbar progress box or overlay dot)
+# Unified soft 360° circular radial glow behind the transparent-background circular orb
 STATE_STYLES: dict[str, dict[str, Any]] = {
     "idle": {
-        "halo_rgb": (46, 224, 106),
-        "taskbar_alpha": 205,
-        "tray_alpha": 220,
+        "halo_rgb": (46, 228, 108),
+        "taskbar_alpha": 215,
+        "tray_alpha": 230,
         "tbp_flag": TBPF_NOPROGRESS,
         "tooltip": "LocalVoice PC · 待机就绪",
     },
@@ -54,8 +54,8 @@ STATE_STYLES: dict[str, dict[str, Any]] = {
     },
     "processing": {
         "halo_rgb": (255, 174, 24),
-        "taskbar_alpha": 215,
-        "tray_alpha": 230,
+        "taskbar_alpha": 225,
+        "tray_alpha": 235,
         "tbp_flag": TBPF_NOPROGRESS,
         "tooltip": "LocalVoice PC · 正在识别处理...",
     },
@@ -154,6 +154,26 @@ def load_base_icon_image() -> Image.Image:
     return _crop_and_square(img)
 
 
+def _extract_circular_orb(base_icon: Image.Image, radius_ratio: float = 0.806) -> Image.Image:
+    """Cut out the circular Liquid Prism glass orb cleanly so the outer dark square is transparent."""
+    sq = _crop_and_square(base_icon)
+    arr = np.array(sq, dtype=np.float32)
+    h, w = arr.shape[:2]
+    cx, cy = w * 0.5, h * 0.5
+    yy, xx = np.meshgrid(
+        np.arange(h, dtype=np.float32) + 0.5,
+        np.arange(w, dtype=np.float32) + 0.5,
+        indexing="ij",
+    )
+    r = np.hypot(xx - cx, yy - cy)
+    orb_r = (min(w, h) * 0.5) * float(radius_ratio)
+    feather = max(1.5, min(w, h) * 0.005)
+    mask = np.clip((orb_r + feather - r) / (2.0 * feather), 0.0, 1.0)
+    arr[:, :, 3] = np.clip(arr[:, :, 3] * mask, 0.0, 255.0)
+    orb = Image.fromarray(np.rint(arr).astype(np.uint8), mode="RGBA")
+    return _crop_and_square(orb)
+
+
 def _render_circular_halo(
     canvas_size: int,
     rgb: tuple[int, int, int],
@@ -172,7 +192,7 @@ def _render_circular_halo(
     weight = np.where(
         r <= inner_r,
         1.0,
-        ((1.0 - t) ** 1.15) * (0.5 + 0.5 * np.cos(np.pi * t)),
+        ((1.0 - t) ** 1.1) * (0.5 + 0.5 * np.cos(np.pi * t)),
     )
     weight = np.where(r >= outer_r, 0.0, weight)
 
@@ -190,8 +210,9 @@ def render_status_icon(
     size: int,
     *,
     variant: str = "taskbar",
+    orb_preextracted: bool = False,
 ) -> Image.Image:
-    """Render the original icon large with a soft circular radiating halo behind it."""
+    """Render the transparent-background circular orb at full size with a 360° radiating halo."""
     norm_state = normalize_icon_state(state)
     style = STATE_STYLES[norm_state]
     target_size = max(16, int(size))
@@ -202,26 +223,25 @@ def render_status_icon(
             canvas_size,
             style["halo_rgb"],
             style["tray_alpha"],
-            inner_r=88.0,
-            outer_r=127.0,
+            inner_r=92.0,
+            outer_r=127.5,
         )
-        icon_side = 176
-        offset = 40
+        icon_side = 196
+        offset = 30
     else:
         canvas = _render_circular_halo(
             canvas_size,
             style["halo_rgb"],
             style["taskbar_alpha"],
-            inner_r=90.0,
-            outer_r=127.0,
+            inner_r=96.0,
+            outer_r=127.5,
         )
-        icon_side = 180
-        offset = 38
+        icon_side = 204
+        offset = 26
 
-    prepared_base = _crop_and_square(base_icon).resize(
-        (icon_side, icon_side), Image.Resampling.LANCZOS
-    )
-    canvas.paste(prepared_base, (offset, offset), prepared_base)
+    orb_img = base_icon if orb_preextracted else _extract_circular_orb(base_icon)
+    prepared_orb = orb_img.resize((icon_side, icon_side), Image.Resampling.LANCZOS)
+    canvas.paste(prepared_orb, (offset, offset), prepared_orb)
 
     if target_size != canvas_size:
         canvas = canvas.resize((target_size, target_size), Image.Resampling.LANCZOS)
@@ -573,7 +593,11 @@ class StatusIconController:
 
     def _ensure_base_icon(self) -> Image.Image:
         if self._base_icon is None:
-            self._base_icon = load_base_icon_image()
+            self._base_icon = _extract_circular_orb(load_base_icon_image())
+            self._orb_extracted = True
+        elif not getattr(self, "_orb_extracted", False):
+            self._base_icon = _extract_circular_orb(self._base_icon)
+            self._orb_extracted = True
         return self._base_icon
 
     def get_bundle(self, state: str | None) -> StatusIconBundle:
@@ -582,9 +606,13 @@ class StatusIconController:
             existing = self._bundles.get(norm)
             if existing is not None:
                 return existing
-            base = self._ensure_base_icon()
-            taskbar_img = render_status_icon(base, norm, self._big_size, variant="taskbar")
-            tray_img = render_status_icon(base, norm, self._small_size, variant="tray")
+            orb = self._ensure_base_icon()
+            taskbar_img = render_status_icon(
+                orb, norm, self._big_size, variant="taskbar", orb_preextracted=True
+            )
+            tray_img = render_status_icon(
+                orb, norm, self._small_size, variant="tray", orb_preextracted=True
+            )
             hicon_big = create_hicon_from_image(taskbar_img) if self._use_hicons else 0
             hicon_small = create_hicon_from_image(tray_img) if self._use_hicons else 0
             bundle = StatusIconBundle(
