@@ -1,13 +1,14 @@
-"""Unified Liquid Prism glowing-halo icons for Windows 11 taskbar & system tray.
+"""Unified Liquid Prism circular radial-halo icons for Windows 11 taskbar & system tray.
 
 Zero-lag architecture:
-- Pre-renders all 3 states (idle / recording / processing) once in memory with a
-  lush multi-layered glowing halo behind the tight-cropped Liquid Prism squircle.
+- Keeps the original tight-cropped Liquid Prism Orb large and untouched — NO hard
+  borders, NO dark contact lips, NO rectangular taskbar progress box, NO corner dot.
+- Renders a mathematically smooth circular radiating glow (_render_circular_halo)
+  that softly diffuses outward from behind the icon to 0 alpha before canvas edges.
 - Calls SetCurrentProcessExplicitAppUserModelID before window creation so Windows 11
   detaches the running taskbar button from any static .lnk icon cache.
 - Switches window/taskbar HICON via WM_SETICON + SetWindowPos(SWP_FRAMECHANGED)
-  (without stealing focus), and pairs it with native ITaskbarList3 progress backlight
-  (no corner overlay dot sitting on top of the icon).
+  (without stealing focus), and clears ITaskbarList3 progress/overlay cleanly.
 - Reuses cached in-memory Win32 HICON handles (CreateIconFromResourceEx, zero disk
   writes) for both taskbar and pystray tray icons on a single coalescing worker thread.
 """
@@ -23,7 +24,8 @@ import time
 from typing import Any, Callable
 import uuid
 
-from PIL import Image, ImageDraw, ImageFilter
+import numpy as np
+from PIL import Image, ImageDraw
 
 VALID_STATES = ("idle", "recording", "processing")
 
@@ -34,27 +36,27 @@ TBPF_NORMAL = 0x2  # Green on Windows 10/11 taskbar
 TBPF_ERROR = 0x4   # Red on Windows 10/11 taskbar
 TBPF_PAUSED = 0x8  # Amber/Yellow on Windows 10/11 taskbar
 
-# Unified palette: Apple Emerald Green (idle) / Vivid Crimson Red (recording) / Liquid Amber (processing)
+# Unified soft circular radial glow palette (no rectangular taskbar progress box or overlay dot)
 STATE_STYLES: dict[str, dict[str, Any]] = {
     "idle": {
-        "halo_bloom": (32, 214, 88, 245),
-        "halo_mid": (52, 232, 108, 255),
-        "halo_core": (156, 255, 186, 255),
-        "tbp_flag": TBPF_NORMAL,
+        "halo_rgb": (46, 224, 106),
+        "taskbar_alpha": 205,
+        "tray_alpha": 220,
+        "tbp_flag": TBPF_NOPROGRESS,
         "tooltip": "LocalVoice PC · 待机就绪",
     },
     "recording": {
-        "halo_bloom": (255, 32, 48, 255),
-        "halo_mid": (255, 56, 52, 255),
-        "halo_core": (255, 168, 158, 255),
-        "tbp_flag": TBPF_ERROR,
+        "halo_rgb": (255, 42, 54),
+        "taskbar_alpha": 255,
+        "tray_alpha": 255,
+        "tbp_flag": TBPF_NOPROGRESS,
         "tooltip": "LocalVoice PC · 正在录音...",
     },
     "processing": {
-        "halo_bloom": (255, 148, 0, 245),
-        "halo_mid": (255, 184, 28, 255),
-        "halo_core": (255, 236, 152, 255),
-        "tbp_flag": TBPF_PAUSED,
+        "halo_rgb": (255, 174, 24),
+        "taskbar_alpha": 215,
+        "tray_alpha": 230,
+        "tbp_flag": TBPF_NOPROGRESS,
         "tooltip": "LocalVoice PC · 正在识别处理...",
     },
 }
@@ -152,6 +154,36 @@ def load_base_icon_image() -> Image.Image:
     return _crop_and_square(img)
 
 
+def _render_circular_halo(
+    canvas_size: int,
+    rgb: tuple[int, int, int],
+    peak_alpha: int,
+    inner_r: float,
+    outer_r: float,
+) -> Image.Image:
+    """Render a perfectly circular soft radial glow fading smoothly to 0 alpha at outer_r."""
+    coords = np.arange(canvas_size, dtype=np.float32) + 0.5
+    center = canvas_size * 0.5
+    yy, xx = np.meshgrid(coords, coords, indexing="ij")
+    r = np.hypot(xx - center, yy - center)
+
+    span = max(1e-3, float(outer_r - inner_r))
+    t = np.clip((r - inner_r) / span, 0.0, 1.0)
+    weight = np.where(
+        r <= inner_r,
+        1.0,
+        ((1.0 - t) ** 1.15) * (0.5 + 0.5 * np.cos(np.pi * t)),
+    )
+    weight = np.where(r >= outer_r, 0.0, weight)
+
+    arr = np.empty((canvas_size, canvas_size, 4), dtype=np.uint8)
+    arr[:, :, 0] = int(rgb[0])
+    arr[:, :, 1] = int(rgb[1])
+    arr[:, :, 2] = int(rgb[2])
+    arr[:, :, 3] = np.rint(np.clip(weight * float(peak_alpha), 0.0, 255.0)).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGBA")
+
+
 def render_status_icon(
     base_icon: Image.Image,
     state: str,
@@ -159,69 +191,32 @@ def render_status_icon(
     *,
     variant: str = "taskbar",
 ) -> Image.Image:
-    """Render a supersampled RGBA icon with a lush multi-layer glowing halo behind the squircle."""
+    """Render the original icon large with a soft circular radiating halo behind it."""
     norm_state = normalize_icon_state(state)
     style = STATE_STYLES[norm_state]
     target_size = max(16, int(size))
 
     canvas_size = 256
-    canvas = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-
     if variant == "tray":
-        # Wide soft outer bloom (falls smoothly to 0 alpha well before canvas edge)
-        bloom = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        ImageDraw.Draw(bloom).rounded_rectangle(
-            (20, 20, 236, 236), radius=64, fill=style["halo_bloom"]
+        canvas = _render_circular_halo(
+            canvas_size,
+            style["halo_rgb"],
+            style["tray_alpha"],
+            inner_r=88.0,
+            outer_r=127.0,
         )
-        canvas = Image.alpha_composite(canvas, bloom.filter(ImageFilter.GaussianBlur(radius=8)))
-
-        # Bright radiant corona
-        corona = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        ImageDraw.Draw(corona).rounded_rectangle(
-            (26, 26, 230, 230), radius=58, fill=style["halo_mid"]
-        )
-        canvas = Image.alpha_composite(canvas, corona.filter(ImageFilter.GaussianBlur(radius=2.0)))
-
-        # Inner highlight rim + dark contact lip
-        rim = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        rim_draw = ImageDraw.Draw(rim)
-        rim_draw.rounded_rectangle((36, 36, 220, 220), radius=48, fill=style["halo_core"])
-        rim_draw.rounded_rectangle((44, 44, 212, 212), radius=42, fill=(6, 10, 20, 235))
-        canvas = Image.alpha_composite(canvas, rim)
-
-        icon_side = 162
-        offset = 47
+        icon_side = 176
+        offset = 40
     else:
-        # Layer 1: Wide soft outer bloom (28px margin >= 2*sigma, silky fade with zero clipping)
-        bloom = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        ImageDraw.Draw(bloom).rounded_rectangle(
-            (28, 28, 228, 228), radius=68, fill=style["halo_bloom"]
+        canvas = _render_circular_halo(
+            canvas_size,
+            style["halo_rgb"],
+            style["taskbar_alpha"],
+            inner_r=90.0,
+            outer_r=127.0,
         )
-        canvas = Image.alpha_composite(canvas, bloom.filter(ImageFilter.GaussianBlur(radius=14)))
-
-        # Layer 2: Radiant mid aura
-        mid = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        ImageDraw.Draw(mid).rounded_rectangle(
-            (30, 30, 226, 226), radius=64, fill=style["halo_mid"]
-        )
-        canvas = Image.alpha_composite(canvas, mid.filter(ImageFilter.GaussianBlur(radius=7)))
-
-        # Layer 3: Bright inner corona hugging the squircle
-        core = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        ImageDraw.Draw(core).rounded_rectangle(
-            (36, 36, 220, 220), radius=56, fill=style["halo_core"]
-        )
-        canvas = Image.alpha_composite(canvas, core.filter(ImageFilter.GaussianBlur(radius=2.5)))
-
-        # Layer 4: Subtle dark contact lip for floating depth
-        lip = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-        ImageDraw.Draw(lip).rounded_rectangle(
-            (46, 46, 210, 210), radius=42, fill=(6, 10, 20, 235)
-        )
-        canvas = Image.alpha_composite(canvas, lip)
-
-        icon_side = 158
-        offset = 49
+        icon_side = 180
+        offset = 38
 
     prepared_base = _crop_and_square(base_icon).resize(
         (icon_side, icon_side), Image.Resampling.LANCZOS

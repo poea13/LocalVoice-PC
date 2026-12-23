@@ -22,15 +22,15 @@ Updated: 2026-12-23
   - Audio cue PCM/WAV in-memory caching + Windows `winsound.PlaySound(..., SND_MEMORY | SND_ASYNC)` (<1ms, zero PortAudio lock contention) + background `warmup_audio()`.
   - Staggered sequential ASR → Ollama warmup (avoids 7GB Vulkan startup stampede on 4GB 680M); `llm_changed` guard in `POST /api/config` avoids spurious Ollama warmups on unrelated toggles.
   - `GET /api/state` moved to `asyncio.to_thread` with short-TTL caches (`models_status` 3s, `ollama_status` 5s); frontend `CONSOLE_FAST_KEYS` optimistic partial re-render.
-  - **Unified Windows 11 Glowing-Halo Taskbar & Tray Indicators** (`src/localvoice_pc/status_icons.py`):
-    - Replaced corner overlay dot with a lush multi-layered glowing halo behind the tight-cropped `Liquid Prism Orb` squircle, harmonized across taskbar icon, bottom progress backlight, window icon, and system tray icon:
-      - `idle`: Apple Emerald Green bloom/corona (`#20D658` / `#34E86C`, `TBPF_NORMAL`, tooltip `LocalVoice PC · 待机就绪`).
-      - `recording`: Vivid Crimson Red bloom/corona (`#FF2030` / `#FF3834`, `TBPF_ERROR`, tooltip `LocalVoice PC · 正在录音...`).
-      - `processing`: Warm Liquid Amber bloom/corona (`#FF9400` / `#FFB81C`, `TBPF_PAUSED`, tooltip `LocalVoice PC · 正在识别处理...`).
-    - Calls `SetCurrentProcessExplicitAppUserModelID("LocalVoice.PC.Desktop")` before window creation so Windows 11 detaches the taskbar button from `LocalVoice PC.lnk`'s static icon cache and renders the live glowing-halo `WM_SETICON`, refreshed with non-activating `SetWindowPos(SWP_FRAMECHANGED)`.
-    - Pairs with native COM `ITaskbarList3` progress backlight (`SetProgressState` + `SetProgressValue(100, 100)`, with `SetOverlayIcon(hwnd, 0, "")` so zero dot sits on top of the icon).
-    - Zero-lag architecture: all 3 states pre-rendered once in memory (smooth Gaussian multi-layer bloom, zero edge clipping) to native Win32 `HICON` handles via `CreateIconFromResourceEx` (zero temp `.ico` writes); `_FastWin32TrayIcon` reuses cached `HICON` via `NIM_MODIFY` (`NIF_ICON | NIF_TIP`); single coalescing worker thread (`set_state` <0.05ms).
-    - Verified live on packaged `LocalVoicePC.exe`: cold start `/api/health` `2552 ms`, `/api/state` `25 ms` cached, `POST /api/record/start` `82 ms`, `POST /api/record/cancel` `55 ms`, and `WM_GETICON` switches cleanly across `idle` → `recording` → `idle`.
+  - **Unified Windows 11 Circular Radial-Halo Taskbar & Tray Indicators** (`src/localvoice_pc/status_icons.py`):
+    - Pure soft circular radiating glow (`_render_circular_halo` via `numpy`) behind the large original `Liquid Prism Orb` (`180/256` taskbar, `176/256` tray) — NO hard border, NO dark contact lip, NO rectangular taskbar progress box, NO corner dot:
+      - `idle`: Gentle emerald green radial aura (`#2EE06A`, `alpha 205/220`, `TBPF_NOPROGRESS`, tooltip `LocalVoice PC · 待机就绪`).
+      - `recording`: Clear soft crimson red radial aura (`#FF2A36`, `alpha 255/255`, `TBPF_NOPROGRESS`, tooltip `LocalVoice PC · 正在录音...`).
+      - `processing`: Gentle amber radial aura (`#FFAE18`, `alpha 215/230`, `TBPF_NOPROGRESS`, tooltip `LocalVoice PC · 正在识别处理...`).
+    - Smooth radial cosine falloff strictly hits `0` alpha before canvas edges & corners (perfect circular halo, zero clipping).
+    - Calls `SetCurrentProcessExplicitAppUserModelID("LocalVoice.PC.Desktop")` before window creation + `WM_SETICON` + non-activating `SetWindowPos(SWP_FRAMECHANGED)`, clearing `ITaskbarList3` progress/overlay cleanly (`TBPF_NOPROGRESS`, `SetOverlayIcon(0)`).
+    - Zero-lag architecture: all 3 states pre-rendered once in memory to native Win32 `HICON` handles via `CreateIconFromResourceEx` (zero temp `.ico` writes); `_FastWin32TrayIcon` reuses cached `HICON` via `NIM_MODIFY`; single coalescing worker thread (`set_state` <0.05ms).
+    - Verified live on packaged `LocalVoicePC.exe`: cold start `/api/health` `2538 ms`, `/api/state` `44 ms` cached, `POST /api/record/start` `89 ms`, `POST /api/record/cancel` `53 ms`, and `WM_GETICON` switches cleanly across `idle` → `recording` → `idle`.
   - Icon matched to Android `local-voice-ime` `432x432` **Liquid Prism Orb** (tight-framed inside Apple continuous squircle, multi-size `.ico`, desktop shortcut points to external `assets/localvoice.ico`, tray + header `logo.png`).
 - Security audit & hardening (Claude / OpenAI / Google standards):
   - All 22 live API routes verified (`POST /api/llm/test` `762.1ms / 21.0 tok/s`, Ollama Vulkan `377.3 MB`).
@@ -46,7 +46,7 @@ Updated: 2026-12-23
 - Continuous call mode hardened: `idle_timeout_ms=0` in continuous mode, mic reopen 3× retry, `Right Alt` `0.45s` debounce, `continuous_active` / `last_continuous_event` diagnostics in `/api/state`.
 
 ## Next Version Plan
-1. ~~**托盘 / 任务栏录音红圈指示**~~ ✅ 已完成（无角标圆点，图标后方多层柔和光晕 + AUMID 解绑 `.lnk` 缓存 + `SetWindowPos(SWP_FRAMECHANGED)` + `ITaskbarList3` 底部柔光背衬：待机翡翠绿 / 录音绯红 / 处理琥珀，纯内存 `HICON` 零磁盘 IO + 异步合并线程零卡顿）。
+1. ~~**托盘 / 任务栏录音红圈指示**~~ ✅ 已完成（纯柔和圆形放射光晕，无硬框/无底框进度条/无圆点，原图近原大小 + AUMID 解绑 `.lnk` 缓存 + `SetWindowPos(SWP_FRAMECHANGED)`：待机翡翠绿 / 录音绯红 / 处理琥珀，纯内存 `HICON` 零磁盘 IO + 异步合并线程零卡顿）。
 2. **软件内统一语音意图路由（`IntentRouter`）**：短词快判 + 本地 `gemma4:e2b`（关思考模式输出白名单 JSON）：
    - 软件内控制：切润色模式/开关、切已下载模型、开关连续通话/调停顿时长、切简易/专业模式（Toast 反馈）。
    - 外部编辑指令：换行、撤回刚才那句、删除上一段、选中文本改写/删除；`发送` / `清空` 放独立开关默认关闭。

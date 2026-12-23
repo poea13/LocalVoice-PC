@@ -1,4 +1,4 @@
-"""Tests for unified Liquid Prism glowing-halo taskbar & tray icons."""
+"""Tests for unified Liquid Prism circular radial-halo taskbar & tray icons."""
 
 from __future__ import annotations
 
@@ -10,9 +10,7 @@ from PIL import Image
 import pytest
 
 from localvoice_pc.status_icons import (
-    TBPF_ERROR,
-    TBPF_NORMAL,
-    TBPF_PAUSED,
+    TBPF_NOPROGRESS,
     StatusIconController,
     _Win32TaskbarBridge,
     get_state_tbp_flag,
@@ -24,22 +22,23 @@ from localvoice_pc.status_icons import (
 )
 
 
-def _mean_halo_rgb(img: Image.Image) -> tuple[float, float, float]:
-    """Sample opaque/bright pixels along the glowing halo band around the squircle."""
+def _mean_halo_rgba(img: Image.Image) -> tuple[float, float, float, float]:
+    """Sample circular radial halo band along cardinal midpoints just outside the icon."""
     w, h = img.size
-    samples: list[tuple[int, int, int]] = []
-    ring_x = max(1, int(w * 0.14))
-    for x in (ring_x, w - 1 - ring_x):
-        for y in range(int(h * 0.28), int(h * 0.72)):
-            r, g, b, a = img.getpixel((x, y))
-            if a >= 140:
-                samples.append((r, g, b))
-    assert samples, f"No halo pixels found at x={ring_x} for size={img.size}"
-    n = float(len(samples))
+    ring_x = max(1, int(w * 0.08))
+    pts = [
+        (ring_x, h // 2),
+        (w - 1 - ring_x, h // 2),
+        (w // 2, ring_x),
+        (w // 2, h - 1 - ring_x),
+    ]
+    pixels = [img.getpixel(pt) for pt in pts]
+    n = float(len(pixels))
     return (
-        sum(p[0] for p in samples) / n,
-        sum(p[1] for p in samples) / n,
-        sum(p[2] for p in samples) / n,
+        sum(p[0] for p in pixels) / n,
+        sum(p[1] for p in pixels) / n,
+        sum(p[2] for p in pixels) / n,
+        sum(p[3] for p in pixels) / n,
     )
 
 
@@ -73,38 +72,43 @@ def test_render_status_icon_modes_and_dimensions() -> None:
         assert tr16.mode == "RGBA"
         assert tr16.size == (16, 16)
 
+        assert get_state_tbp_flag(state) == TBPF_NOPROGRESS
+
     assert normalize_icon_state("unknown_state") == "idle"
-    assert get_state_tbp_flag("idle") == TBPF_NORMAL
-    assert get_state_tbp_flag("recording") == TBPF_ERROR
-    assert get_state_tbp_flag("processing") == TBPF_PAUSED
-    assert get_state_tbp_flag("unknown_state") == TBPF_NORMAL
     assert "待机" in get_state_tooltip("idle")
     assert "录音" in get_state_tooltip("recording")
     assert "识别" in get_state_tooltip("processing")
 
 
-def test_halo_color_dominance_no_edge_clip_and_center_consistency() -> None:
+def test_circular_halo_colors_softness_and_center_consistency() -> None:
     base = load_base_icon_image()
     idle_img = render_status_icon(base, "idle", 64, variant="taskbar")
     rec_img = render_status_icon(base, "recording", 64, variant="taskbar")
     proc_img = render_status_icon(base, "processing", 64, variant="taskbar")
 
-    ir, ig, ib = _mean_halo_rgb(idle_img)
-    rr, rg, rb = _mean_halo_rgb(rec_img)
-    pr, pg, pb = _mean_halo_rgb(proc_img)
+    ir, ig, ib, ia = _mean_halo_rgba(idle_img)
+    rr, rg, rb, ra = _mean_halo_rgba(rec_img)
+    pr, pg, pb, pa = _mean_halo_rgba(proc_img)
 
-    assert ig > ir * 1.35 and ig > ib * 1.15, (
+    assert 40 <= ia <= 210, f"idle halo should be soft and visible, got alpha={ia:.1f}"
+    assert ra > ia, f"recording halo ({ra:.1f}) should glow stronger than idle ({ia:.1f})"
+    assert pa >= 40
+
+    assert ig > ir * 1.4 and ig > ib * 1.2, (
         f"idle halo should be emerald green dominant, got RGB=({ir:.1f},{ig:.1f},{ib:.1f})"
     )
-    assert rr > rb * 1.6 and rr > rg * 1.4, (
+    assert rr > rb * 1.8 and rr > rg * 1.8, (
         f"recording halo should be vivid red dominant, got RGB=({rr:.1f},{rg:.1f},{rb:.1f})"
     )
     assert pr > pg > pb, f"processing halo should be warm amber, got RGB=({pr:.1f},{pg:.1f},{pb:.1f})"
 
-    # Smooth falloff to near-zero alpha at canvas edges (zero halo clipping).
+    # True circular falloff: outer corners and canvas edges stay near-zero alpha (no square frame / clipping).
     for img in (idle_img, rec_img, proc_img):
-        edge_a = img.getpixel((0, 32))[3]
-        assert edge_a < 18, f"Expected near-zero edge alpha, got {edge_a}"
+        assert img.getpixel((2, 2))[3] < 8
+        assert img.getpixel((61, 2))[3] < 8
+        assert img.getpixel((2, 61))[3] < 8
+        assert img.getpixel((61, 61))[3] < 8
+        assert img.getpixel((0, 32))[3] < 8
 
     # Center orb remains opaque & visually consistent across all 3 states.
     ci = _mean_center_rgb(idle_img)
@@ -160,23 +164,22 @@ def test_controller_nonblocking_coalescing_and_mock_apply() -> None:
 
         deadline = time.monotonic() + 1.5
         while time.monotonic() < deadline:
-            if applied_tb and applied_tb[-1][1] == TBPF_ERROR and applied_tray and "录音" in applied_tray[-1][1]:
+            if applied_tb and "录音" in applied_tb[-1][2] and applied_tray and "录音" in applied_tray[-1][1]:
                 break
             time.sleep(0.02)
         assert applied_win[-1][0] == 12345
         assert applied_tb[-1][0] == 12345
-        assert applied_tb[-1][1] == TBPF_ERROR
+        assert applied_tb[-1][1] == TBPF_NOPROGRESS
         assert "录音" in applied_tb[-1][2]
         assert "录音" in applied_tray[-1][1]
 
-        # Switch back to idle -> TBPF_NORMAL (green)
         ctrl.set_state("idle")
         deadline = time.monotonic() + 1.5
         while time.monotonic() < deadline:
-            if applied_tb[-1][1] == TBPF_NORMAL:
+            if "待机" in applied_tb[-1][2]:
                 break
             time.sleep(0.02)
-        assert applied_tb[-1][1] == TBPF_NORMAL
+        assert applied_tb[-1][1] == TBPF_NOPROGRESS
         assert "待机" in applied_tb[-1][2]
     finally:
         ctrl.close()
