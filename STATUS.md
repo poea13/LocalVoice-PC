@@ -12,7 +12,7 @@ Updated: 2026-12-23
   - **简易模式 (`simple`)**: Clean 2-card choice between **「精简流式」** (`paraformer_streaming` + live cursor typing + 1.8s auto-stop) and **「精确模式」** (`qwen3_17b_vulkan` + 1.8s auto-stop & paste).
   - **专业模式 (`pro`)**: Full 3-tab tinkerer workspace with all 8 models, Vulkan toggle, ASR threads, VAD endpoint settings, hotkey/capture mode, hotwords & plugin packs, LLM presets/custom prompt/Base URL, privacy firewall.
 - **3. Bundled Lean Vulkan Runtime**: `vendor/vulkan_runtime/` (6 DLLs, `54.97 MB`, detached from `D:\软件\llama-cpp`).
-- `pytest -q`: **72 passed, 0 failed**; `node --check app.js`: exit 0.
+- `pytest -q`: **75 passed, 0 failed**; `node --check app.js`: exit 0.
 - Clean 4-tab Pro layout: **语音 (`console`) · 本地模型 (`models`) · API 接口 (`api`) · 设置 (`settings`)** (Simple mode still hides advanced tabs).
 - RTX 5090 / high-VRAM tier cards in **本地模型** (`FireRedASR2-LLM 8B`, `Whisper Large v3 Turbo`) with direct ModelScope / GitHub download links.
 - Forced standard `0-9` digits (`force_arabic_digits=True` default) & anti-drift LLM prompts: dual layer via deterministic `asr.normalize_arabic_digits()` + `llm.py` pure-ZH (`_POLISH_SYSTEM_PROMPTS_ZH`) / pure-EN prompts (`0-9` only, no `"Arabic numerals"` ambiguity, `normalize_output_digits()` converts `٠-٩`/`۰-۹`→`0-9`, `has_unexpected_arabic_script()` falls back safely to raw ASR text). Verified live on `gemma4:e2b` (`CLEAN`/`FORMAL` ZH & EN, `TRANSLATE_EN`).
@@ -27,13 +27,14 @@ Updated: 2026-12-23
       - `idle`: `localvoice_idle.png` (Electric Blue aura, tooltip `LocalVoice PC · 待机就绪`)
       - `recording`: `localvoice_recording.png` (Crimson Red aura, tooltip `LocalVoice PC · 正在录音...`)
       - `processing`: `localvoice_processing.png` (Golden Amber orb & aura, tooltip `LocalVoice PC · 正在识别处理...`)
-    - Taskbar/tray icon uses **18-frame (~648ms, ~28fps) Apple ease-in-out velvet transitions**: outer squircle stays rock-steady, BOTH `src`/`dst` inner glass orbs drift & breathe **in phase** (`+14°` arc returning to `0°`, `+2.5%` breath — zero double-ribbon X-ghosting), with luminous hue-journey aura blending matching the reference video (`Blue → Indigo → Rose-Magenta → Crimson Red`, `Red → Coral-Orange → Golden Amber`, `Amber → Pearlescent Silver → Electric Blue`), preemptible in `<1ms`, `0%` CPU when steady.
-    - Main Web UI `prismOrbCanvas` upgraded to continuous `lerpRgba` color glide (no hard midpoint snap, gentle `dt * 2.8` Apple velocity & `1.35` liquid drift impulse).
-    - Deadlock-free guarantee preserved: `SetCurrentProcessExplicitAppUserModelID("LocalVoice.PC.Desktop")` before window creation, `attach_hwnd` strictly gated on `window.events.shown.wait(timeout=5.0)`, bounded `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG, 100, ...)` only (zero `SetWindowPos`, zero cross-thread COM `ITaskbarList3`).
-    - 3× consecutive launch stress verification passed on packaged `LocalVoicePC.exe`:
-      - Run 1: `VIS=True`, `/api/health` `2522 ms`, `START=69 ms`, `CANCEL=65 ms`, mid-transition frame verified at `900ms`, `PORT_18765_FREE=True`.
-      - Run 2: `VIS=True`, `/api/health` `1142 ms`, `START=47 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
-      - Run 3: `VIS=True`, `/api/health` `1175 ms`, `START=50 ms`, `CANCEL=55 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
+    - Taskbar/tray icon upgraded to **32-frame (~832ms, ~38.5fps) monotonic clockwise 360° rotation + expanding water-drop lake ripple transitions** (`0° -> -360°` zero bounce-back, zero double-ribbon ghosting, radial core-to-rim hue-journey wave: `Blue → Indigo → Rose-Magenta → Crimson Red`, `Red → Coral-Orange → Golden Amber`, `Amber → Pearlescent Silver → Electric Blue`), plus **54-frame (~1.51s, ~35.7fps) seamless lake-ripple breathing loops** while active (`recording`: calm Crimson orb + 2 staggered outward ripples; `processing`: Golden Amber continuous 360° gyro spin + ripples). `idle` settles cleanly and sleeps at **0% CPU**.
+    - Main Web UI `prismOrbCanvas` synced with expanding concentric water-drop ripples on state transitions and periodic active pulses, plus continuous `lerpRgba` color glide and stronger one-way `transitionSpin = 2.0`.
+    - Scoped `winmm.timeBeginPeriod(1)` / `timeEndPeriod(1)` ONLY while actively animating (released immediately on `idle` sleep / `close()`), `compress_level=1` PNG `CreateIconFromResourceEx` (zero temp `.ico` files), strictly non-blocking `_worker_loop` (never builds frames synchronously, `<1ms` preemption), bounded `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG, 100, ...)`.
+    - Live packaged `LocalVoicePC.exe` verification (3× cold-launch + 1ms-polled `WM_GETICON` check):
+      - `RUN 1`: `VIS=True`, `TRANS=36 (40.0fps)`, `BREATH=44 (33.8fps)`, `CANCEL_TR=33`, `PORT_18765_FREE=True`.
+      - `RUN 2`: `VIS=True`, `HEALTH=1567ms`, `TRANS=32 (35.6fps)`, `BREATH=42 (32.3fps)`, `same_as_idle=True`, `PORT_18765_FREE=True`.
+      - `RUN 3`: `VIS=True`, `HEALTH=1592ms`, `TRANS=31 (34.4fps)`, `BREATH=42 (32.3fps)`, `CANCEL_TR=33`, `same_as_idle=True`, `PORT_18765_FREE=True`.
+      - Follow-up settle check: `idle_h=10685857 final_h=10685857 same=True`, `TRANS=36 (40.0fps)`, `BREATH=43 (33.1fps)`, `CANCEL_TR=33`, `IDLE_SILENCE_0.4s: chg=0`.
   - Icon matched to Android `local-voice-ime` `432x432` **Liquid Prism Orb** (tight-framed inside Apple continuous squircle, multi-size `.ico`, desktop shortcut points to external `assets/localvoice.ico`, tray + header `logo.png`).
 - Security audit & hardening (Claude / OpenAI / Google standards):
   - All 22 live API routes verified (`POST /api/llm/test` `762.1ms / 21.0 tok/s`, Ollama Vulkan `377.3 MB`).
@@ -49,7 +50,7 @@ Updated: 2026-12-23
 - Continuous call mode hardened: `idle_timeout_ms=0` in continuous mode, mic reopen 3× retry, `Right Alt` `0.45s` debounce, `continuous_active` / `last_continuous_event` diagnostics in `/api/state`.
 
 ## Next Version Plan
-1. ~~**托盘 / 任务栏录音状态图标与转场**~~ ✅ 已完成（用户 3 张高清原图 + 18 帧约 648ms 苹果缓入缓出丝滑过渡 + 同相漂移微呼吸零重影 + 蓝→靛紫→玫红→绯红/珊瑚橙/珍珠银色相旅程 + 主界面 `lerpRgba` 连续同步；无死锁设计，3 次冷启动 `VIS=True`）。
+1. ~~**托盘 / 任务栏录音状态图标与转场**~~ ✅ 已完成（用户 3 张高清原图 + 32 帧 ~38.5fps 单向顺时针 360° 旋转与水滴扩散涟漪转场 + 54 帧 ~35.7fps 录音/处理呼吸涟漪循环 + 待机 0% CPU 静默 + 主界面水滴涟漪同步；非阻塞工作线程 `<1ms` 抢占，实机 3 次冷启动 `VIS=True`、`BREATH` 32.3–33.8fps）。
 2. **软件内统一语音意图路由（`IntentRouter`）**：短词快判 + 本地 `gemma4:e2b`（关思考模式输出白名单 JSON）：
    - 软件内控制：切润色模式/开关、切已下载模型、开关连续通话/调停顿时长、切简易/专业模式（Toast 反馈）。
    - 外部编辑指令：换行、撤回刚才那句、删除上一段、选中文本改写/删除；`发送` / `清空` 放独立开关默认关闭。

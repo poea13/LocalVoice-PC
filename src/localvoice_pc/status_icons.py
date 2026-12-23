@@ -1,21 +1,29 @@
-"""User-artwork state icons with silky Apple-eased 18-frame hue-journey transitions.
+"""User-artwork state icons with silky >=30fps 360-deg rotation & water-drop ripple breathing.
 
-Design (matching the reference video frame for frame):
+Design:
 - Uses the 3 flagship 512x512 transparent squircle artworks directly:
   - idle       -> assets/localvoice_idle.png (Electric Blue)
   - recording  -> assets/localvoice_recording.png (Crimson Red)
   - processing -> assets/localvoice_processing.png (Golden Amber)
-- On state changes, plays a smooth, unhurried 18-frame (~648ms, ~28fps) transition:
+- On state changes, plays a silky 32-frame (~832ms, ~38.5fps) transition:
   - Outer Apple squircle stays rock-steady.
-  - Both src and dst inner glass orbs drift and breathe IN PHASE (gentle +14 deg arc
-    returning cleanly to 0 deg, +2.5% subtle breath) — ZERO double-ribbon X-ghosting.
-  - Optical hue-journey aura blending keeps the halo jewel-bright throughout:
+  - Both src and dst inner glass orbs execute a FULL monotonic clockwise 360-deg
+    turn IN PHASE (0 -> -360 deg, ZERO bounce-back, ZERO double-ribbon ghosting)
+    with a gentle organic breathing swell (+3.2%).
+  - Expanding water-drop lake ripple & radial color wave blooms from the core
+    outward to the rim along the jewel-bright hue path:
     - idle <-> recording: Electric Blue <-> Indigo-Violet <-> Rose-Magenta <-> Crimson Red
     - recording <-> processing: Crimson Red <-> Warm Coral-Orange <-> Golden Amber
     - processing <-> idle: Golden Amber <-> Pearlescent Champagne-Silver <-> Electric Blue
+- While active (`recording` / `processing`), runs a seamless 54-frame (~1.51s, ~35.7fps)
+  lake-ripple breathing loop:
+  - recording: calm centered Crimson orb with breathing swell + 2 staggered outward ripples.
+  - processing: Golden Amber continuous one-way 360-deg gyro spin + outward ripples.
+  - idle: settles cleanly and sleeps at 0% CPU (high-res timer released).
 - Zero-lag & deadlock-free:
-  - All steady-state & transition HICONs pre-rendered once in memory via
-    CreateIconFromResourceEx (zero temp .ico files, 0% steady-state CPU).
+  - All steady-state, transition & breathing HICONs pre-rendered once in memory via
+    CreateIconFromResourceEx (zero temp .ico files).
+  - Scoped winmm timeBeginPeriod(1)/timeEndPeriod(1) ONLY while animating.
   - Strictly uses bounded SendMessageTimeoutW(WM_SETICON, ..., SMTO_ABORTIFHUNG, 100) —
     NO synchronous SetWindowPos, NO cross-thread COM ITaskbarList3.
   - Preemptible worker thread: any newer state immediately cancels in-flight frames.
@@ -24,6 +32,7 @@ Design (matching the reference video frame for frame):
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import io
 import math
 from pathlib import Path
@@ -53,9 +62,9 @@ STATE_STYLES: dict[str, dict[str, str]] = {
     },
 }
 
-# Silky Apple-style ~648ms glide (18 frames x 36ms ~= 28fps)
-TRANSITION_FRAME_COUNT = 18
-TRANSITION_FRAME_SEC = 0.036
+# Silky >=30fps transition (~832ms: 32 frames x 26ms ~= 38.5fps)
+TRANSITION_FRAME_COUNT = 32
+TRANSITION_FRAME_SEC = 0.026
 TRANSITION_PAIRS: tuple[tuple[str, str], ...] = (
     ("idle", "recording"),
     ("recording", "idle"),
@@ -63,6 +72,18 @@ TRANSITION_PAIRS: tuple[tuple[str, str], ...] = (
     ("processing", "idle"),
     ("idle", "processing"),
 )
+
+# Active-state seamless lake-ripple breathing loops (~1.51s: 54 frames x 28ms ~= 35.7fps)
+BREATH_STATES: tuple[str, ...] = ("recording", "processing")
+BREATH_FRAME_COUNT = 54
+BREATH_FRAME_SEC = 0.028
+
+_STATE_RIPPLE_COLORS: dict[str, np.ndarray] = {
+    "idle": np.array([0.35, 0.78, 1.0], dtype=np.float32),       # Electric Cyan-Blue
+    "recording": np.array([1.0, 0.24, 0.42], dtype=np.float32),  # Luminous Crimson-Rose
+    "processing": np.array([1.0, 0.78, 0.28], dtype=np.float32), # Radiant Golden Amber
+}
+_WORK_SIZE = 96
 
 
 def _apple_ease_in_out(u: float) -> float:
@@ -77,13 +98,14 @@ def _build_transition_steps(count: int = TRANSITION_FRAME_COUNT) -> tuple[tuple[
     for i in range(1, count + 1):
         u = i / float(count + 1)
         e = _apple_ease_in_out(u)
-        drift_deg = math.sin(math.pi * e) * 14.0
-        breathe_scale = 1.0 + 0.025 * math.sin(math.pi * e)
-        steps.append((e, drift_deg, breathe_scale))
+        # Full monotonic clockwise 360-deg turn (PIL rotate positive=CCW -> negative=CW, zero bounce-back!)
+        angle_deg = -360.0 * e
+        breathe_scale = 1.0 + 0.032 * math.sin(math.pi * e)
+        steps.append((e, angle_deg, breathe_scale))
     return tuple(steps)
 
 
-# Tuple of (progress, drift_deg, breathe_scale)
+# Tuple of (progress, angle_deg, breathe_scale)
 TRANSITION_STEPS: tuple[tuple[float, float, float], ...] = _build_transition_steps()
 
 _WM_SETICON = 0x0080
@@ -178,8 +200,31 @@ def render_status_icon(
     return src.copy()
 
 
+@lru_cache(maxsize=8)
+def _get_radial_grids(size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return cached read-only (r_grid, orb_mask, aura_ring_mask) float32 arrays."""
+    coords = np.arange(size, dtype=np.float32) + 0.5
+    center = size * 0.5
+    yy, xx = np.meshgrid(coords, coords, indexing="ij")
+    r_grid = np.hypot(xx - center, yy - center) / max(1.0, center)
+
+    # Feathered circular mask isolating the inner glass orb while outer squircle stays static
+    orb_mask = np.clip((0.80 - r_grid) / 0.10, 0.0, 1.0)
+
+    # Soft ring mask targeting the luminous orb rim & surrounding glow (r ~ 0.55..0.95)
+    rim_bell = np.exp(-(((r_grid - 0.74) / 0.19) ** 2.0))
+    soft_fill = np.exp(-((r_grid / 0.90) ** 2.4)) * 0.30
+    aura_ring_mask = np.clip(rim_bell + soft_fill, 0.0, 1.0)
+
+    for arr in (r_grid, orb_mask, aura_ring_mask):
+        arr.setflags(write=False)
+    return r_grid, orb_mask, aura_ring_mask
+
+
 def _make_orb_mask(size: int, inner_ratio: float = 0.70, outer_ratio: float = 0.80) -> np.ndarray:
     """Feathered circular mask isolating the inner glass orb while outer squircle stays static."""
+    if abs(inner_ratio - 0.70) < 1e-6 and abs(outer_ratio - 0.80) < 1e-6:
+        return _get_radial_grids(size)[1]
     coords = np.arange(size, dtype=np.float32) + 0.5
     center = size * 0.5
     yy, xx = np.meshgrid(coords, coords, indexing="ij")
@@ -190,14 +235,7 @@ def _make_orb_mask(size: int, inner_ratio: float = 0.70, outer_ratio: float = 0.
 
 def _make_aura_ring_mask(size: int) -> np.ndarray:
     """Soft ring mask targeting the luminous orb rim & surrounding glow (r ~ 0.55..0.95)."""
-    coords = np.arange(size, dtype=np.float32) + 0.5
-    center = size * 0.5
-    yy, xx = np.meshgrid(coords, coords, indexing="ij")
-    r = np.hypot(xx - center, yy - center) / max(1.0, center)
-    # Smooth Gaussian bell centered on the glass orb perimeter (0.74) plus soft inner bloom
-    rim_bell = np.exp(-(((r - 0.74) / 0.19) ** 2.0))
-    soft_fill = np.exp(-((r / 0.90) ** 2.4)) * 0.30
-    return np.clip(rim_bell + soft_fill, 0.0, 1.0)
+    return _get_radial_grids(size)[2]
 
 
 def _transform_orb_in_phase(img: Image.Image, angle_deg: float, breathe_scale: float) -> Image.Image:
@@ -254,6 +292,70 @@ def _compute_hue_journey_tint(hue_path: str, t: float) -> tuple[np.ndarray, floa
     return np.array([1.0, 1.0, 1.0], dtype=np.float32), 0.0
 
 
+def _render_transition_work(
+    src_work: Image.Image,
+    dst_work: Image.Image,
+    src_arr: np.ndarray,
+    dst_arr: np.ndarray,
+    progress: float,
+    angle_deg: float,
+    hue_path: str,
+    breathe_scale: float,
+    dst_state: str = "recording",
+) -> Image.Image:
+    """Render one transition frame at work resolution (360-deg orb spin + radial lake ripple)."""
+    work_size = src_work.size[0]
+    t = max(0.0, min(1.0, float(progress)))
+    r_grid, orb_mask, aura_ring_mask = _get_radial_grids(work_size)
+    outer_alpha = np.maximum(src_arr[:, :, 3], dst_arr[:, :, 3])
+
+    # Radial water-drop color wave blooming outward from core to rim
+    wave_r = 0.05 + 1.08 * t
+    local_raw = np.clip((wave_r - r_grid + 0.34) / 0.68, 0.0, 1.0)
+    local_t = local_raw * local_raw * (3.0 - 2.0 * local_raw)
+    blend_map = (0.65 * local_t + 0.35 * t)[:, :, None]
+
+    # Stationary squircle radial color wave
+    base_rgb = src_arr[:, :, :3] * (1.0 - blend_map) + dst_arr[:, :, :3] * blend_map
+
+    # In-phase full 360-deg rotation & breathing on BOTH orbs -> ZERO double-ribbon ghosting!
+    src_xf = _transform_orb_in_phase(src_work, angle_deg, breathe_scale)
+    dst_xf = _transform_orb_in_phase(dst_work, angle_deg, breathe_scale)
+    src_xf_rgb = np.array(src_xf, dtype=np.float32)[:, :, :3] / 255.0
+    dst_xf_rgb = np.array(dst_xf, dtype=np.float32)[:, :, :3] / 255.0
+    orb_rgb = src_xf_rgb * (1.0 - blend_map) + dst_xf_rgb * blend_map
+
+    orb_mask_3 = orb_mask[:, :, None]
+    out_rgb = base_rgb * (1.0 - orb_mask_3) + orb_rgb * orb_mask_3
+
+    # Luminous hue-journey aura screen blend matching reference video
+    env = math.sin(math.pi * t)
+    tint_vec, strength = _compute_hue_journey_tint(hue_path, t)
+    if strength > 0.005:
+        bloom = np.clip(tint_vec * (aura_ring_mask[:, :, None] * strength), 0.0, 1.0)
+        out_rgb = 1.0 - (1.0 - np.clip(out_rgb, 0.0, 1.0)) * (1.0 - bloom)
+
+    # Expanding concentric water-drop ripple crests (primary wave + trailing echo)
+    if env > 0.01:
+        primary_ring = np.exp(-(((r_grid - wave_r) / 0.085) ** 2.0)) * env
+        echo_r = wave_r - 0.24
+        if echo_r > 0.0:
+            echo_ring = np.exp(-(((r_grid - echo_r) / 0.075) ** 2.0)) * (env * 0.45)
+            ripple_mask = primary_ring + echo_ring
+        else:
+            ripple_mask = primary_ring
+        dst_color = _STATE_RIPPLE_COLORS.get(normalize_icon_state(dst_state), _STATE_RIPPLE_COLORS["recording"])
+        ripple_tint = (0.65 * tint_vec + 0.35 * dst_color) if strength > 0.005 else dst_color
+        ripple_color = np.clip(0.85 * ripple_tint + 0.15, 0.0, 1.0)
+        ripple_bloom = np.clip(ripple_color * (ripple_mask[:, :, None] * 0.56), 0.0, 1.0)
+        out_rgb = 1.0 - (1.0 - np.clip(out_rgb, 0.0, 1.0)) * (1.0 - ripple_bloom)
+
+    out_rgba = np.empty((work_size, work_size, 4), dtype=np.float32)
+    out_rgba[:, :, :3] = np.clip(out_rgb, 0.0, 1.0)
+    out_rgba[:, :, 3] = outer_alpha
+    return Image.fromarray(np.rint(out_rgba * 255.0).astype(np.uint8), mode="RGBA")
+
+
 def render_transition_frame(
     src_img: Image.Image,
     dst_img: Image.Image,
@@ -263,43 +365,85 @@ def render_transition_frame(
     angle_deg: float = 0.0,
     hue_path: str = "default",
     breathe_scale: float = 1.0,
+    dst_state: str = "recording",
 ) -> Image.Image:
-    """Render one silky Apple-eased transition frame (in-phase orb drift + hue-journey aura)."""
+    """Render one silky >=30fps transition frame (in-phase 360-deg spin + lake ripple wave)."""
     target_size = max(16, int(size))
-    work_size = max(target_size, 96)
-    t = max(0.0, min(1.0, float(progress)))
+    work_size = max(target_size, _WORK_SIZE)
 
     src = src_img.convert("RGBA").resize((work_size, work_size), Image.Resampling.LANCZOS)
     dst = dst_img.convert("RGBA").resize((work_size, work_size), Image.Resampling.LANCZOS)
-
     src_arr = np.array(src, dtype=np.float32) / 255.0
     dst_arr = np.array(dst, dtype=np.float32) / 255.0
-    outer_alpha = np.maximum(src_arr[:, :, 3], dst_arr[:, :, 3])
 
-    # Stationary squircle crossfade
-    base_rgb = src_arr[:, :, :3] * (1.0 - t) + dst_arr[:, :, :3] * t
+    img = _render_transition_work(
+        src, dst, src_arr, dst_arr, progress, angle_deg, hue_path, breathe_scale, dst_state=dst_state
+    )
+    if target_size != work_size:
+        img = img.resize((target_size, target_size), Image.Resampling.LANCZOS)
+    return img
 
-    # In-phase gentle rotation & breathing on BOTH orbs -> ZERO double-ribbon ghosting!
-    src_xf = _transform_orb_in_phase(src, angle_deg, breathe_scale)
-    dst_xf = _transform_orb_in_phase(dst, angle_deg, breathe_scale)
-    src_xf_rgb = np.array(src_xf, dtype=np.float32)[:, :, :3] / 255.0
-    dst_xf_rgb = np.array(dst_xf, dtype=np.float32)[:, :, :3] / 255.0
-    orb_rgb = src_xf_rgb * (1.0 - t) + dst_xf_rgb * t
 
-    orb_mask = _make_orb_mask(work_size)[:, :, None]
-    out_rgb = base_rgb * (1.0 - orb_mask) + orb_rgb * orb_mask
+def _render_breath_work(
+    state_work: Image.Image,
+    state_arr: np.ndarray,
+    state: str,
+    phase: float,
+) -> Image.Image:
+    """Render one seamless lake-ripple breathing frame at work resolution."""
+    norm_state = normalize_icon_state(state)
+    work_size = state_work.size[0]
+    p = float(phase) % 1.0
+    r_grid, orb_mask, aura_ring_mask = _get_radial_grids(work_size)
 
-    # Luminous hue-journey aura screen blend matching reference video
-    tint_vec, strength = _compute_hue_journey_tint(hue_path, t)
-    if strength > 0.005:
-        ring_mask = _make_aura_ring_mask(work_size)[:, :, None]
-        bloom = np.clip(tint_vec * (ring_mask * strength), 0.0, 1.0)
-        out_rgb = 1.0 - (1.0 - np.clip(out_rgb, 0.0, 1.0)) * (1.0 - bloom)
+    # Smooth periodic breath (0 -> 1 -> 0)
+    breath = 0.5 - 0.5 * math.cos(2.0 * math.pi * p)
+    breathe_scale = 1.0 + 0.028 * breath
+    # Continuous one-way clockwise 360-deg gyro spin for processing; calm orb for recording
+    angle_deg = -360.0 * p if norm_state == "processing" else 0.0
+
+    base_rgb = state_arr[:, :, :3]
+    orb_xf = _transform_orb_in_phase(state_work, angle_deg, breathe_scale)
+    orb_rgb = np.array(orb_xf, dtype=np.float32)[:, :, :3] / 255.0
+
+    orb_mask_3 = orb_mask[:, :, None]
+    out_rgb = base_rgb * (1.0 - orb_mask_3) + orb_rgb * orb_mask_3
+
+    # Two staggered concentric water-drop ripples radiating from core (0.10) to rim (1.02)
+    rip_gain = 0.42 if norm_state == "recording" else 0.36
+    rip_mask = np.zeros_like(r_grid)
+    for rp in (p, (p + 0.5) % 1.0):
+        rip_r = 0.10 + 0.92 * rp
+        rip_env = (math.sin(math.pi * rp) ** 1.15) * rip_gain
+        rip_mask += np.exp(-(((r_grid - rip_r) / 0.082) ** 2.0)) * rip_env
+
+    # Organic breathing aura bloom
+    aura_glow = aura_ring_mask * (0.24 * breath)
+    total_bloom = np.clip(rip_mask + aura_glow, 0.0, 0.72)[:, :, None]
+
+    base_color = _STATE_RIPPLE_COLORS.get(norm_state, _STATE_RIPPLE_COLORS["recording"])
+    luminous_color = np.clip(0.78 * base_color + 0.22, 0.0, 1.0)
+    bloom = np.clip(luminous_color * total_bloom, 0.0, 1.0)
+    out_rgb = 1.0 - (1.0 - np.clip(out_rgb, 0.0, 1.0)) * (1.0 - bloom)
 
     out_rgba = np.empty((work_size, work_size, 4), dtype=np.float32)
     out_rgba[:, :, :3] = np.clip(out_rgb, 0.0, 1.0)
-    out_rgba[:, :, 3] = outer_alpha
-    img = Image.fromarray(np.rint(out_rgba * 255.0).astype(np.uint8), mode="RGBA")
+    out_rgba[:, :, 3] = state_arr[:, :, 3]
+    return Image.fromarray(np.rint(out_rgba * 255.0).astype(np.uint8), mode="RGBA")
+
+
+def render_breath_frame(
+    state_img: Image.Image,
+    state: str,
+    phase: float,
+    size: int,
+) -> Image.Image:
+    """Render one seamless periodic lake-ripple breathing frame resized to (size, size) RGBA."""
+    target_size = max(16, int(size))
+    work_size = max(target_size, _WORK_SIZE)
+    work_img = state_img.convert("RGBA").resize((work_size, work_size), Image.Resampling.LANCZOS)
+    work_arr = np.array(work_img, dtype=np.float32) / 255.0
+    img = _render_breath_work(work_img, work_arr, state, phase)
     if target_size != work_size:
         img = img.resize((target_size, target_size), Image.Resampling.LANCZOS)
     return img
@@ -311,6 +455,36 @@ _WIN32_READY = False
 _USER32: Any = None
 _CTYPES: Any = None
 _WINTYPES: Any = None
+_WINMM: Any = None
+
+
+def _begin_highres_timer() -> bool:
+    """Request 1ms Windows timer resolution ONLY while actively animating."""
+    global _WINMM
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        if _WINMM is None:
+            winmm = ctypes.WinDLL("winmm", use_last_error=True)
+            winmm.timeBeginPeriod.argtypes = [ctypes.c_uint]
+            winmm.timeBeginPeriod.restype = ctypes.c_uint
+            winmm.timeEndPeriod.argtypes = [ctypes.c_uint]
+            winmm.timeEndPeriod.restype = ctypes.c_uint
+            _WINMM = winmm
+        return _WINMM.timeBeginPeriod(1) == 0
+    except Exception:
+        return False
+
+
+def _end_highres_timer() -> None:
+    if sys.platform != "win32" or _WINMM is None:
+        return
+    try:
+        _WINMM.timeEndPeriod(1)
+    except Exception:
+        pass
 
 
 def _init_win32() -> bool:
@@ -377,7 +551,7 @@ def create_hicon_from_image(img: Image.Image) -> int:
     if not _init_win32():
         return 0
     buf = io.BytesIO()
-    img.convert("RGBA").save(buf, format="PNG")
+    img.convert("RGBA").save(buf, format="PNG", compress_level=1)
     raw = buf.getvalue()
     w, h = img.size
     try:
@@ -451,7 +625,7 @@ class _TransitionFrame:
 
 
 class StatusIconController:
-    """Prewarms 3 user artworks + silky 18-frame hue-journey transitions; bounded WM_SETICON."""
+    """Prewarms 3 user artworks + >=30fps 360-deg transitions & lake-ripple breathing loops."""
 
     def __init__(
         self,
@@ -460,17 +634,22 @@ class StatusIconController:
         create_hicons: bool | None = None,
         window_applier: Callable[[int, int, int], Any] | None = None,
         enable_transitions: bool = True,
+        enable_breathing: bool | None = None,
     ) -> None:
         self._override_base = base_icon.convert("RGBA") if base_icon is not None else None
         self._use_hicons = (sys.platform == "win32") if create_hicons is None else bool(create_hicons)
         self._window_applier = window_applier or apply_window_hicons
         self._enable_transitions = bool(enable_transitions)
+        self._enable_breathing = self._enable_transitions if enable_breathing is None else bool(enable_breathing)
         self._big_size, self._small_size = get_native_icon_sizes()
 
         self._cache_lock = threading.Lock()
         self._state_src: dict[str, Image.Image] = {}
+        self._state_work: dict[str, tuple[Image.Image, np.ndarray]] = {}
         self._bundles: dict[str, StatusIconBundle] = {}
         self._transitions: dict[tuple[str, str], list[_TransitionFrame]] = {}
+        self._breath_loops: dict[str, list[_TransitionFrame]] = {}
+        self._building_breath: set[str] = set()
 
         self._cond = threading.Condition()
         self._pending_state: str = "idle"
@@ -489,6 +668,17 @@ class StatusIconController:
             img = self._override_base if self._override_base is not None else load_state_icon_image(norm_state)
             self._state_src[norm_state] = img
         return img
+
+    def _get_work_entry(self, norm_state: str) -> tuple[Image.Image, np.ndarray]:
+        entry = self._state_work.get(norm_state)
+        if entry is None:
+            src = self._get_src_image(norm_state)
+            work_size = max(self._big_size, _WORK_SIZE)
+            work_img = src.convert("RGBA").resize((work_size, work_size), Image.Resampling.LANCZOS)
+            work_arr = np.array(work_img, dtype=np.float32) / 255.0
+            entry = (work_img, work_arr)
+            self._state_work[norm_state] = entry
+        return entry
 
     def get_bundle(self, state: str | None) -> StatusIconBundle:
         norm = normalize_icon_state(state)
@@ -512,58 +702,93 @@ class StatusIconController:
             self._bundles[norm] = bundle
             return bundle
 
+    def _destroy_frame_list(self, frames: list[_TransitionFrame]) -> None:
+        if not self._use_hicons:
+            return
+        for f in frames:
+            if f.hicon_big:
+                destroy_hicon(f.hicon_big)
+            if f.hicon_small and f.hicon_small != f.hicon_big:
+                destroy_hicon(f.hicon_small)
+
+    def _pack_frame(self, work_frame: Image.Image) -> _TransitionFrame:
+        w = work_frame.size[0]
+        tb = work_frame if w == self._big_size else work_frame.resize((self._big_size, self._big_size), Image.Resampling.LANCZOS)
+        tr = work_frame if w == self._small_size else work_frame.resize((self._small_size, self._small_size), Image.Resampling.LANCZOS)
+        h_big = create_hicon_from_image(tb) if self._use_hicons else 0
+        h_small = create_hicon_from_image(tr) if self._use_hicons else 0
+        return _TransitionFrame(taskbar_img=tb, tray_img=tr, hicon_big=h_big, hicon_small=h_small)
+
     def _get_cached_transition_frames(self, src_state: str, dst_state: str) -> list[_TransitionFrame]:
         if not self._enable_transitions:
             return []
         with self._cache_lock:
             return list(self._transitions.get((src_state, dst_state), ()))
 
+    def _get_cached_breath_frames(self, state: str) -> list[_TransitionFrame]:
+        if not self._enable_breathing:
+            return []
+        with self._cache_lock:
+            return list(self._breath_loops.get(state, ()))
+
     def _build_transition_pair(self, src_state: str, dst_state: str) -> None:
         with self._cache_lock:
             if self._closed or (src_state, dst_state) in self._transitions:
                 return
-            src_img = self._get_src_image(src_state)
-            dst_img = self._get_src_image(dst_state)
+            src_work, src_arr = self._get_work_entry(src_state)
+            dst_work, dst_arr = self._get_work_entry(dst_state)
 
         hue_path = _hue_path_for_pair(src_state, dst_state)
         frames: list[_TransitionFrame] = []
-        for progress, drift_deg, breathe_scale in TRANSITION_STEPS:
+        for progress, angle_deg, breathe_scale in TRANSITION_STEPS:
             if self._closed:
                 break
-            tb = render_transition_frame(
-                src_img,
-                dst_img,
+            work_frame = _render_transition_work(
+                src_work,
+                dst_work,
+                src_arr,
+                dst_arr,
                 progress,
-                self._big_size,
-                angle_deg=drift_deg,
-                hue_path=hue_path,
-                breathe_scale=breathe_scale,
+                angle_deg,
+                hue_path,
+                breathe_scale,
+                dst_state=dst_state,
             )
-            tr = render_transition_frame(
-                src_img,
-                dst_img,
-                progress,
-                self._small_size,
-                angle_deg=drift_deg,
-                hue_path=hue_path,
-                breathe_scale=breathe_scale,
-            )
-            h_big = create_hicon_from_image(tb) if self._use_hicons else 0
-            h_small = create_hicon_from_image(tr) if self._use_hicons else 0
-            frames.append(
-                _TransitionFrame(taskbar_img=tb, tray_img=tr, hicon_big=h_big, hicon_small=h_small)
-            )
+            frames.append(self._pack_frame(work_frame))
 
         with self._cache_lock:
             if self._closed or (src_state, dst_state) in self._transitions:
-                if self._use_hicons:
-                    for f in frames:
-                        if f.hicon_big:
-                            destroy_hicon(f.hicon_big)
-                        if f.hicon_small and f.hicon_small != f.hicon_big:
-                            destroy_hicon(f.hicon_small)
+                self._destroy_frame_list(frames)
                 return
             self._transitions[(src_state, dst_state)] = frames
+
+    def _build_breath_loop(self, state: str) -> None:
+        norm = normalize_icon_state(state)
+        with self._cache_lock:
+            if self._closed or norm in self._breath_loops or norm in self._building_breath:
+                return
+            self._building_breath.add(norm)
+            work_img, work_arr = self._get_work_entry(norm)
+
+        frames: list[_TransitionFrame] = []
+        built_ok = False
+        try:
+            for i in range(BREATH_FRAME_COUNT):
+                if self._closed:
+                    break
+                phase = i / float(BREATH_FRAME_COUNT)
+                work_frame = _render_breath_work(work_img, work_arr, norm, phase)
+                frames.append(self._pack_frame(work_frame))
+            built_ok = not self._closed
+        finally:
+            with self._cache_lock:
+                self._building_breath.discard(norm)
+                if not built_ok or norm in self._breath_loops:
+                    self._destroy_frame_list(frames)
+                else:
+                    self._breath_loops[norm] = frames
+            with self._cond:
+                self._cond.notify_all()
 
     def prewarm_async(self) -> None:
         with self._cache_lock:
@@ -571,6 +796,7 @@ class StatusIconController:
                 return
 
             def _warm() -> None:
+                # 1. Steady bundles
                 for st in VALID_STATES:
                     if self._closed:
                         return
@@ -578,8 +804,49 @@ class StatusIconController:
                         self.get_bundle(st)
                     except Exception:
                         pass
+                # 2. Highest-priority idle -> recording transition (32 frames)
                 if self._enable_transitions:
-                    for src_st, dst_st in TRANSITION_PAIRS:
+                    if self._closed:
+                        return
+                    try:
+                        self._build_transition_pair("idle", "recording")
+                    except Exception:
+                        pass
+                # 3. Recording lake-ripple breathing loop (54 frames)
+                if self._enable_breathing:
+                    if self._closed:
+                        return
+                    try:
+                        self._build_breath_loop("recording")
+                    except Exception:
+                        pass
+                # 4. Recording -> idle transition
+                if self._enable_transitions:
+                    if self._closed:
+                        return
+                    try:
+                        self._build_transition_pair("recording", "idle")
+                    except Exception:
+                        pass
+                # 5. Recording -> processing transition
+                if self._enable_transitions:
+                    if self._closed:
+                        return
+                    try:
+                        self._build_transition_pair("recording", "processing")
+                    except Exception:
+                        pass
+                # 6. Processing gyro-ripple breathing loop (54 frames)
+                if self._enable_breathing:
+                    if self._closed:
+                        return
+                    try:
+                        self._build_breath_loop("processing")
+                    except Exception:
+                        pass
+                # 7. Remaining transitions
+                if self._enable_transitions:
+                    for src_st, dst_st in (("processing", "idle"), ("idle", "processing")):
                         if self._closed:
                             return
                         try:
@@ -623,6 +890,8 @@ class StatusIconController:
         with self._cond:
             if self._closed:
                 return
+            if self._pending_state == norm and self._last_state == norm:
+                return
             self._pending_state = norm
             self._desired_version += 1
             self._ensure_worker_locked()
@@ -636,13 +905,15 @@ class StatusIconController:
         hicon_small: int,
         tray_img: Image.Image,
         tooltip: str,
+        *,
+        update_tray: bool = True,
     ) -> None:
         if hwnd:
             try:
                 self._window_applier(hwnd, hicon_big, hicon_small)
             except Exception:
                 pass
-        if tray is not None:
+        if update_tray and tray is not None:
             try:
                 if hasattr(tray, "apply_cached_icon"):
                     tray.apply_cached_icon(hicon_small, tooltip, tray_img)
@@ -672,44 +943,148 @@ class StatusIconController:
                 version = self._desired_version
                 key = (state, hwnd, tray is not None)
 
-            # Play prewarmed silky 18-frame Apple transition (preemptible in <1ms).
-            if prev_state is not None and prev_state != state:
-                frames = self._get_cached_transition_frames(prev_state, state)
-                tooltip = get_state_tooltip(state)
-                preempted = False
-                for frame in frames:
-                    self._apply_targets(
-                        hwnd, tray, frame.hicon_big, frame.hicon_small, frame.tray_img, tooltip
-                    )
-                    with self._cond:
-                        if self._closed:
-                            return
-                        if self._desired_version != version:
-                            preempted = True
-                            break
-                        self._cond.wait(timeout=TRANSITION_FRAME_SEC)
-                        if self._closed:
-                            return
-                        if self._desired_version != version:
-                            preempted = True
-                            break
-                if preempted:
-                    continue
+            should_transition = bool(
+                self._enable_transitions and prev_state is not None and prev_state != state
+            )
+            should_breathe = bool(self._enable_breathing and state in BREATH_STATES)
+            timer_active = False
+            preempted = False
 
             try:
-                bundle = self.get_bundle(state)
-            except Exception:
+                if should_transition or should_breathe:
+                    timer_active = _begin_highres_timer()
+
+                # 1. Play silky 32-frame 360-deg + ripple transition (~38.5fps, preemptible in <1ms).
+                if should_transition and prev_state is not None:
+                    frames = self._get_cached_transition_frames(prev_state, state)
+                    if frames:
+                        tooltip = get_state_tooltip(state)
+                        last_idx = len(frames) - 1
+                        t0 = time.perf_counter()
+                        for idx, frame in enumerate(frames):
+                            update_tray = (idx % 2 == 0) or (idx == last_idx)
+                            self._apply_targets(
+                                hwnd,
+                                tray,
+                                frame.hicon_big,
+                                frame.hicon_small,
+                                frame.tray_img,
+                                tooltip,
+                                update_tray=update_tray,
+                            )
+                            deadline = t0 + (idx + 1) * TRANSITION_FRAME_SEC
+                            remaining = deadline - time.perf_counter()
+                            with self._cond:
+                                if self._closed:
+                                    return
+                                if self._desired_version != version:
+                                    preempted = True
+                                    break
+                                if remaining > 0.0:
+                                    self._cond.wait(timeout=remaining)
+                                if self._closed:
+                                    return
+                                if self._desired_version != version:
+                                    preempted = True
+                                    break
+                        if preempted:
+                            continue
+
+                # 2. Apply settled steady bundle (taskbar + tray both updated).
+                try:
+                    bundle = self.get_bundle(state)
+                except Exception:
+                    with self._cond:
+                        self._applied_tuple = key
+                    continue
+
+                self._apply_targets(
+                    hwnd,
+                    tray,
+                    bundle.hicon_big,
+                    bundle.hicon_small,
+                    bundle.tray_img,
+                    bundle.tooltip,
+                    update_tray=True,
+                )
+
                 with self._cond:
                     self._applied_tuple = key
-                continue
+                    self._last_state = state
+                    if self._closed:
+                        return
+                    if self._desired_version != version:
+                        new_key = (self._pending_state, self._hwnd, self._tray_icon is not None)
+                        if new_key != key:
+                            continue
+                        version = self._desired_version
 
-            self._apply_targets(
-                hwnd, tray, bundle.hicon_big, bundle.hicon_small, bundle.tray_img, bundle.tooltip
-            )
-
-            with self._cond:
-                self._applied_tuple = key
-                self._last_state = state
+                # 3. Seamless lake-ripple breathing loop for active states (recording / processing).
+                # NEVER build frames synchronously on _worker_loop so state switches preempt in <1ms!
+                if should_breathe:
+                    loop_frames = self._get_cached_breath_frames(state)
+                    if not loop_frames:
+                        self.prewarm_async()
+                        while not loop_frames:
+                            with self._cond:
+                                if self._closed:
+                                    return
+                                if self._desired_version != version:
+                                    new_key = (self._pending_state, self._hwnd, self._tray_icon is not None)
+                                    if new_key != key:
+                                        preempted = True
+                                        break
+                                    version = self._desired_version
+                                self._cond.wait(timeout=0.05)
+                                if self._closed:
+                                    return
+                                if self._desired_version != version:
+                                    new_key = (self._pending_state, self._hwnd, self._tray_icon is not None)
+                                    if new_key != key:
+                                        preempted = True
+                                        break
+                                    version = self._desired_version
+                            loop_frames = self._get_cached_breath_frames(state)
+                            if not loop_frames and (
+                                self._prewarm_thread is None or not self._prewarm_thread.is_alive()
+                            ):
+                                self.prewarm_async()
+                        if preempted:
+                            continue
+                    if loop_frames:
+                        tooltip = bundle.tooltip
+                        frame_count = len(loop_frames)
+                        tick = 0
+                        t0 = time.perf_counter()
+                        while True:
+                            frame = loop_frames[tick % frame_count]
+                            update_tray = (tick % 2 == 0)
+                            self._apply_targets(
+                                hwnd,
+                                tray,
+                                frame.hicon_big,
+                                frame.hicon_small,
+                                frame.tray_img,
+                                tooltip,
+                                update_tray=update_tray,
+                            )
+                            tick += 1
+                            deadline = t0 + tick * BREATH_FRAME_SEC
+                            remaining = deadline - time.perf_counter()
+                            with self._cond:
+                                if self._closed:
+                                    return
+                                if self._desired_version != version:
+                                    break
+                                if remaining > 0.0:
+                                    self._cond.wait(timeout=remaining)
+                                if self._closed:
+                                    return
+                                if self._desired_version != version:
+                                    break
+            finally:
+                if timer_active:
+                    _end_highres_timer()
 
     def close(self) -> None:
         with self._cond:
@@ -722,18 +1097,21 @@ class StatusIconController:
             self._cond.notify_all()
 
         if worker is not None and worker.is_alive():
-            worker.join(timeout=0.5)
+            worker.join(timeout=0.8)
 
         prewarm = self._prewarm_thread
         if prewarm is not None and prewarm.is_alive():
-            prewarm.join(timeout=0.5)
+            prewarm.join(timeout=0.8)
 
         with self._cache_lock:
             bundles = list(self._bundles.values())
             self._bundles.clear()
             all_frames = [f for seq in self._transitions.values() for f in seq]
             self._transitions.clear()
+            all_frames.extend(f for seq in self._breath_loops.values() for f in seq)
+            self._breath_loops.clear()
             self._state_src.clear()
+            self._state_work.clear()
 
         if self._use_hicons:
             destroyed: set[int] = set()

@@ -799,6 +799,8 @@
     procBlend: 0,
     lastVisualState: 'idle',
     transitionSpin: 0,
+    ripples: [],
+    rippleTimer: 0,
     lastTime: 0,
     rafId: 0,
     reducedMotion: false,
@@ -883,7 +885,32 @@
     if (st !== orb.lastVisualState) {
       orb.lastVisualState = st;
       if (!orb.reducedMotion) {
-        orb.transitionSpin = 1.35;
+        orb.transitionSpin = 2.0;
+        orb.rippleTimer = 0;
+        const rippleColor = st === 'listening'
+          ? [255, 56, 86]
+          : st === 'processing'
+            ? [251, 191, 36]
+            : [56, 189, 248];
+        orb.ripples.push({ p: 0, color: rippleColor });
+        if (orb.ripples.length > 6) orb.ripples.shift();
+      }
+    }
+    if (!orb.reducedMotion && (st === 'listening' || st === 'processing')) {
+      orb.rippleTimer += dt;
+      if (orb.rippleTimer >= 0.95) {
+        orb.rippleTimer -= 0.95;
+        const rippleColor = st === 'listening' ? [255, 56, 86] : [251, 191, 36];
+        orb.ripples.push({ p: 0, color: rippleColor });
+        if (orb.ripples.length > 6) orb.ripples.shift();
+      }
+    } else {
+      orb.rippleTimer = 0;
+    }
+    if (!orb.reducedMotion && orb.ripples.length > 0) {
+      for (let i = orb.ripples.length - 1; i >= 0; i--) {
+        orb.ripples[i].p += dt * 0.72;
+        if (orb.ripples[i].p >= 1) orb.ripples.splice(i, 1);
       }
     }
     const targetRec = st === 'listening' ? 1 : 0;
@@ -965,6 +992,24 @@
     ctx.beginPath();
     ctx.arc(cx, cy, glowR, 0, TWO_PI);
     ctx.fill();
+
+    // 1b. Expanding water-drop lake ripples (state transitions + active breathing pulse)
+    if (!orb.reducedMotion && orb.ripples.length > 0) {
+      for (let i = 0; i < orb.ripples.length; i++) {
+        const rp = orb.ripples[i];
+        const p = Math.max(0, Math.min(1, rp.p));
+        const eased = 1 - Math.pow(1 - p, 2.2);
+        const rr = r * (0.35 + eased * 1.2);
+        const alpha = 0.56 * Math.sin(Math.PI * p) * (1 - p * 0.35);
+        if (alpha <= 0.01) continue;
+        const c = rp.color;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rr, 0, TWO_PI);
+        ctx.lineWidth = Math.max(1.0, 2.4 * (1 - p * 0.55));
+        ctx.strokeStyle = `rgba(${c[0]},${c[1]},${c[2]},${alpha.toFixed(3)})`;
+        ctx.stroke();
+      }
+    }
 
     // 2. Voice-driven concentric ripple rings (crimson-pink matching recording artwork)
     if (st === 'listening' || orb.listeningBlend > 0.04) {
