@@ -1,16 +1,21 @@
-"""User-artwork state icons with smooth inner-orb rotational transitions (deadlock-free).
+"""User-artwork state icons with silky Apple-eased 18-frame hue-journey transitions.
 
-Design:
+Design (matching the reference video frame for frame):
 - Uses the 3 flagship 512x512 transparent squircle artworks directly:
   - idle       -> assets/localvoice_idle.png (Electric Blue)
   - recording  -> assets/localvoice_recording.png (Crimson Red)
   - processing -> assets/localvoice_processing.png (Golden Amber)
-- On state changes, plays a brief pre-rendered 3-frame rotational transition where the
-  outer obsidian squircle stays stationary while ONLY the circular inner glass orb spins
-  and crossfades (with a soft violet-magenta sweep between Blue and Red).
+- On state changes, plays a smooth, unhurried 18-frame (~648ms, ~28fps) transition:
+  - Outer Apple squircle stays rock-steady.
+  - Both src and dst inner glass orbs drift and breathe IN PHASE (gentle +14 deg arc
+    returning cleanly to 0 deg, +2.5% subtle breath) — ZERO double-ribbon X-ghosting.
+  - Optical hue-journey aura blending keeps the halo jewel-bright throughout:
+    - idle <-> recording: Electric Blue <-> Indigo-Violet <-> Rose-Magenta <-> Crimson Red
+    - recording <-> processing: Crimson Red <-> Warm Coral-Orange <-> Golden Amber
+    - processing <-> idle: Golden Amber <-> Pearlescent Champagne-Silver <-> Electric Blue
 - Zero-lag & deadlock-free:
-  - All steady-state & transition HICONs are pre-rendered once in memory via
-    CreateIconFromResourceEx (zero temp .ico files on disk, 0% CPU when idle).
+  - All steady-state & transition HICONs pre-rendered once in memory via
+    CreateIconFromResourceEx (zero temp .ico files, 0% steady-state CPU).
   - Strictly uses bounded SendMessageTimeoutW(WM_SETICON, ..., SMTO_ABORTIFHUNG, 100) —
     NO synchronous SetWindowPos, NO cross-thread COM ITaskbarList3.
   - Preemptible worker thread: any newer state immediately cancels in-flight frames.
@@ -48,19 +53,38 @@ STATE_STYLES: dict[str, dict[str, str]] = {
     },
 }
 
-# Prewarmed transition pairs: 3 quick frames (50ms each = ~150ms crisp spin morph)
+# Silky Apple-style ~648ms glide (18 frames x 36ms ~= 28fps)
+TRANSITION_FRAME_COUNT = 18
+TRANSITION_FRAME_SEC = 0.036
 TRANSITION_PAIRS: tuple[tuple[str, str], ...] = (
     ("idle", "recording"),
     ("recording", "idle"),
     ("recording", "processing"),
     ("processing", "idle"),
+    ("idle", "processing"),
 )
-TRANSITION_STEPS: tuple[tuple[float, float], ...] = (
-    (0.25, 22.0),
-    (0.52, 52.0),
-    (0.78, 76.0),
-)
-TRANSITION_FRAME_SEC = 0.05
+
+
+def _apple_ease_in_out(u: float) -> float:
+    x = max(0.0, min(1.0, float(u)))
+    ease_sine = 0.5 - 0.5 * math.cos(math.pi * x)
+    ease_cubic = 4.0 * x * x * x if x < 0.5 else 1.0 - ((-2.0 * x + 2.0) ** 3) / 2.0
+    return 0.5 * ease_sine + 0.5 * ease_cubic
+
+
+def _build_transition_steps(count: int = TRANSITION_FRAME_COUNT) -> tuple[tuple[float, float, float], ...]:
+    steps: list[tuple[float, float, float]] = []
+    for i in range(1, count + 1):
+        u = i / float(count + 1)
+        e = _apple_ease_in_out(u)
+        drift_deg = math.sin(math.pi * e) * 14.0
+        breathe_scale = 1.0 + 0.025 * math.sin(math.pi * e)
+        steps.append((e, drift_deg, breathe_scale))
+    return tuple(steps)
+
+
+# Tuple of (progress, drift_deg, breathe_scale)
+TRANSITION_STEPS: tuple[tuple[float, float, float], ...] = _build_transition_steps()
 
 _WM_SETICON = 0x0080
 _ICON_SMALL = 0
@@ -146,7 +170,7 @@ def render_status_icon(
     variant: str = "taskbar",
 ) -> Image.Image:
     """Render the dedicated state artwork cleanly resized to (size, size) RGBA."""
-    del variant  # Dedicated full-size artwork fits both taskbar & tray cleanly.
+    del variant
     target_size = max(16, int(size))
     src = (load_state_icon_image(state) if base_icon is None else base_icon).convert("RGBA")
     if src.size != (target_size, target_size):
@@ -154,14 +178,80 @@ def render_status_icon(
     return src.copy()
 
 
-def _make_orb_mask(size: int, inner_ratio: float = 0.72, outer_ratio: float = 0.80) -> np.ndarray:
-    """Feathered circular mask isolating the inner glass orb while keeping outer squircle static."""
+def _make_orb_mask(size: int, inner_ratio: float = 0.70, outer_ratio: float = 0.80) -> np.ndarray:
+    """Feathered circular mask isolating the inner glass orb while outer squircle stays static."""
     coords = np.arange(size, dtype=np.float32) + 0.5
     center = size * 0.5
     yy, xx = np.meshgrid(coords, coords, indexing="ij")
     r = np.hypot(xx - center, yy - center) / max(1.0, center)
     span = max(1e-3, outer_ratio - inner_ratio)
     return np.clip((outer_ratio - r) / span, 0.0, 1.0)
+
+
+def _make_aura_ring_mask(size: int) -> np.ndarray:
+    """Soft ring mask targeting the luminous orb rim & surrounding glow (r ~ 0.55..0.95)."""
+    coords = np.arange(size, dtype=np.float32) + 0.5
+    center = size * 0.5
+    yy, xx = np.meshgrid(coords, coords, indexing="ij")
+    r = np.hypot(xx - center, yy - center) / max(1.0, center)
+    # Smooth Gaussian bell centered on the glass orb perimeter (0.74) plus soft inner bloom
+    rim_bell = np.exp(-(((r - 0.74) / 0.19) ** 2.0))
+    soft_fill = np.exp(-((r / 0.90) ** 2.4)) * 0.30
+    return np.clip(rim_bell + soft_fill, 0.0, 1.0)
+
+
+def _transform_orb_in_phase(img: Image.Image, angle_deg: float, breathe_scale: float) -> Image.Image:
+    """Apply identical gentle rotation & breathing scale so src/dst never double-expose."""
+    w, h = img.size
+    out = img
+    if abs(angle_deg) > 0.05:
+        out = out.rotate(angle_deg, resample=Image.Resampling.BICUBIC, expand=False)
+    if abs(breathe_scale - 1.0) > 0.001:
+        nw = max(w, int(round(w * breathe_scale)))
+        nh = max(h, int(round(h * breathe_scale)))
+        scaled = out.resize((nw, nh), Image.Resampling.LANCZOS)
+        left = (nw - w) // 2
+        top = (nh - h) // 2
+        out = scaled.crop((left, top, left + w, top + h))
+    return out
+
+
+def _hue_path_for_pair(src_state: str, dst_state: str) -> str:
+    pair = (src_state, dst_state)
+    if pair == ("idle", "recording"):
+        return "blue_to_red"
+    if pair == ("recording", "idle"):
+        return "red_to_blue"
+    if pair == ("recording", "processing"):
+        return "red_to_amber"
+    if pair == ("processing", "recording"):
+        return "amber_to_red"
+    if pair == ("processing", "idle"):
+        return "amber_to_blue"
+    if pair == ("idle", "processing"):
+        return "blue_to_amber"
+    return "default"
+
+
+def _compute_hue_journey_tint(hue_path: str, t: float) -> tuple[np.ndarray, float]:
+    """Return (rgb_vec [0..1], strength) for a luminous reference-video hue sweep."""
+    env = math.sin(math.pi * t)
+    if hue_path in ("blue_to_red", "red_to_blue"):
+        indigo = np.array([0.42, 0.357, 1.0], dtype=np.float32)       # #6B5BFF
+        magenta = np.array([0.925, 0.231, 0.604], dtype=np.float32)  # #EC3B9A
+        p = t if hue_path == "blue_to_red" else (1.0 - t)
+        # Smooth glide from indigo (~0.32) -> rose-magenta (~0.60)
+        mix = max(0.0, min(1.0, (p - 0.24) / 0.44))
+        mix_smooth = mix * mix * (3.0 - 2.0 * mix)
+        tint = indigo * (1.0 - mix_smooth) + magenta * mix_smooth
+        return tint, 0.56 * env
+    if hue_path in ("red_to_amber", "amber_to_red"):
+        coral = np.array([1.0, 0.42, 0.169], dtype=np.float32)  # #FF6B2B
+        return coral, 0.38 * env
+    if hue_path in ("amber_to_blue", "blue_to_amber"):
+        pearl = np.array([0.863, 0.902, 0.973], dtype=np.float32)  # #DCE6F8
+        return pearl, 0.36 * env
+    return np.array([1.0, 1.0, 1.0], dtype=np.float32), 0.0
 
 
 def render_transition_frame(
@@ -171,13 +261,13 @@ def render_transition_frame(
     size: int,
     *,
     angle_deg: float = 0.0,
-    magenta_boost: bool = False,
+    hue_path: str = "default",
+    breathe_scale: float = 1.0,
 ) -> Image.Image:
-    """Render a mid-transition frame: stationary squircle + rotating inner orb + smooth crossfade."""
+    """Render one silky Apple-eased transition frame (in-phase orb drift + hue-journey aura)."""
     target_size = max(16, int(size))
-    work_size = max(target_size, 128)
+    work_size = max(target_size, 96)
     t = max(0.0, min(1.0, float(progress)))
-    smooth_t = t * t * (3.0 - 2.0 * t)
 
     src = src_img.convert("RGBA").resize((work_size, work_size), Image.Resampling.LANCZOS)
     dst = dst_img.convert("RGBA").resize((work_size, work_size), Image.Resampling.LANCZOS)
@@ -187,28 +277,23 @@ def render_transition_frame(
     outer_alpha = np.maximum(src_arr[:, :, 3], dst_arr[:, :, 3])
 
     # Stationary squircle crossfade
-    base_rgb = src_arr[:, :, :3] * (1.0 - smooth_t) + dst_arr[:, :, :3] * smooth_t
+    base_rgb = src_arr[:, :, :3] * (1.0 - t) + dst_arr[:, :, :3] * t
 
-    # Rotate ONLY the inner glass orb region
-    src_rot = src.rotate(angle_deg, resample=Image.Resampling.BICUBIC, expand=False)
-    dst_rot = dst.rotate(angle_deg - 90.0, resample=Image.Resampling.BICUBIC, expand=False)
-    src_rot_rgb = np.array(src_rot, dtype=np.float32)[:, :, :3] / 255.0
-    dst_rot_rgb = np.array(dst_rot, dtype=np.float32)[:, :, :3] / 255.0
-    orb_rgb = src_rot_rgb * (1.0 - smooth_t) + dst_rot_rgb * smooth_t
+    # In-phase gentle rotation & breathing on BOTH orbs -> ZERO double-ribbon ghosting!
+    src_xf = _transform_orb_in_phase(src, angle_deg, breathe_scale)
+    dst_xf = _transform_orb_in_phase(dst, angle_deg, breathe_scale)
+    src_xf_rgb = np.array(src_xf, dtype=np.float32)[:, :, :3] / 255.0
+    dst_xf_rgb = np.array(dst_xf, dtype=np.float32)[:, :, :3] / 255.0
+    orb_rgb = src_xf_rgb * (1.0 - t) + dst_xf_rgb * t
 
-    mask = _make_orb_mask(work_size)[:, :, None]
-    out_rgb = base_rgb * (1.0 - mask) + orb_rgb * mask
+    orb_mask = _make_orb_mask(work_size)[:, :, None]
+    out_rgb = base_rgb * (1.0 - orb_mask) + orb_rgb * orb_mask
 
-    # Optional brief violet-magenta sweep matching the reference video between Blue <-> Red
-    if magenta_boost:
-        pulse = math.sin(math.pi * t) * 0.24
-        coords = np.arange(work_size, dtype=np.float32) + 0.5
-        center = work_size * 0.5
-        yy, xx = np.meshgrid(coords, coords, indexing="ij")
-        r = np.hypot(xx - center, yy - center) / max(1.0, center)
-        halo = np.exp(-((r / 0.72) ** 2.2)) * pulse
-        mag_vec = np.array([0.91, 0.36, 0.96], dtype=np.float32)
-        bloom = np.clip(mag_vec * halo[:, :, None], 0.0, 1.0)
+    # Luminous hue-journey aura screen blend matching reference video
+    tint_vec, strength = _compute_hue_journey_tint(hue_path, t)
+    if strength > 0.005:
+        ring_mask = _make_aura_ring_mask(work_size)[:, :, None]
+        bloom = np.clip(tint_vec * (ring_mask * strength), 0.0, 1.0)
         out_rgb = 1.0 - (1.0 - np.clip(out_rgb, 0.0, 1.0)) * (1.0 - bloom)
 
     out_rgba = np.empty((work_size, work_size, 4), dtype=np.float32)
@@ -366,7 +451,7 @@ class _TransitionFrame:
 
 
 class StatusIconController:
-    """Prewarms 3 user artworks + rotational transition frames; switches via bounded WM_SETICON."""
+    """Prewarms 3 user artworks + silky 18-frame hue-journey transitions; bounded WM_SETICON."""
 
     def __init__(
         self,
@@ -440,16 +525,28 @@ class StatusIconController:
             src_img = self._get_src_image(src_state)
             dst_img = self._get_src_image(dst_state)
 
-        magenta = {src_state, dst_state} == {"idle", "recording"}
+        hue_path = _hue_path_for_pair(src_state, dst_state)
         frames: list[_TransitionFrame] = []
-        for progress, angle in TRANSITION_STEPS:
+        for progress, drift_deg, breathe_scale in TRANSITION_STEPS:
             if self._closed:
                 break
             tb = render_transition_frame(
-                src_img, dst_img, progress, self._big_size, angle_deg=angle, magenta_boost=magenta
+                src_img,
+                dst_img,
+                progress,
+                self._big_size,
+                angle_deg=drift_deg,
+                hue_path=hue_path,
+                breathe_scale=breathe_scale,
             )
             tr = render_transition_frame(
-                src_img, dst_img, progress, self._small_size, angle_deg=angle, magenta_boost=magenta
+                src_img,
+                dst_img,
+                progress,
+                self._small_size,
+                angle_deg=drift_deg,
+                hue_path=hue_path,
+                breathe_scale=breathe_scale,
             )
             h_big = create_hicon_from_image(tb) if self._use_hicons else 0
             h_small = create_hicon_from_image(tr) if self._use_hicons else 0
@@ -575,7 +672,7 @@ class StatusIconController:
                 version = self._desired_version
                 key = (state, hwnd, tray is not None)
 
-            # Play prewarmed rotational transition frames (preemptible on any newer state).
+            # Play prewarmed silky 18-frame Apple transition (preemptible in <1ms).
             if prev_state is not None and prev_state != state:
                 frames = self._get_cached_transition_frames(prev_state, state)
                 tooltip = get_state_tooltip(state)

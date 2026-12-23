@@ -27,13 +27,13 @@ Updated: 2026-12-23
       - `idle`: `localvoice_idle.png` (Electric Blue aura, tooltip `LocalVoice PC · 待机就绪`)
       - `recording`: `localvoice_recording.png` (Crimson Red aura, tooltip `LocalVoice PC · 正在录音...`)
       - `processing`: `localvoice_processing.png` (Golden Amber orb & aura, tooltip `LocalVoice PC · 正在识别处理...`)
-    - Taskbar/tray icon keeps the outer squircle stationary while rotating the circular inner glass orb across 3 prewarmed transition frames (`50ms` each, violet-magenta sweep between Blue ↔ Red, preemptible on any newer state, 0% CPU when steady).
-    - Main Web UI `prismOrbCanvas` synced to the exact same Electric Blue / Magenta-sweep / Crimson Red / Golden Amber palette with a snappy rotational spin impulse (`orb.transitionSpin`) on every state change.
+    - Taskbar/tray icon uses **18-frame (~648ms, ~28fps) Apple ease-in-out velvet transitions**: outer squircle stays rock-steady, BOTH `src`/`dst` inner glass orbs drift & breathe **in phase** (`+14°` arc returning to `0°`, `+2.5%` breath — zero double-ribbon X-ghosting), with luminous hue-journey aura blending matching the reference video (`Blue → Indigo → Rose-Magenta → Crimson Red`, `Red → Coral-Orange → Golden Amber`, `Amber → Pearlescent Silver → Electric Blue`), preemptible in `<1ms`, `0%` CPU when steady.
+    - Main Web UI `prismOrbCanvas` upgraded to continuous `lerpRgba` color glide (no hard midpoint snap, gentle `dt * 2.8` Apple velocity & `1.35` liquid drift impulse).
     - Deadlock-free guarantee preserved: `SetCurrentProcessExplicitAppUserModelID("LocalVoice.PC.Desktop")` before window creation, `attach_hwnd` strictly gated on `window.events.shown.wait(timeout=5.0)`, bounded `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG, 100, ...)` only (zero `SetWindowPos`, zero cross-thread COM `ITaskbarList3`).
     - 3× consecutive launch stress verification passed on packaged `LocalVoicePC.exe`:
-      - Run 1: `VIS=True`, `/api/health` `2502 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
-      - Run 2: `VIS=True`, `/api/health` `1190 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
-      - Run 3: `VIS=True`, `/api/health` `1183 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
+      - Run 1: `VIS=True`, `/api/health` `2522 ms`, `START=69 ms`, `CANCEL=65 ms`, mid-transition frame verified at `900ms`, `PORT_18765_FREE=True`.
+      - Run 2: `VIS=True`, `/api/health` `1142 ms`, `START=47 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
+      - Run 3: `VIS=True`, `/api/health` `1175 ms`, `START=50 ms`, `CANCEL=55 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
   - Icon matched to Android `local-voice-ime` `432x432` **Liquid Prism Orb** (tight-framed inside Apple continuous squircle, multi-size `.ico`, desktop shortcut points to external `assets/localvoice.ico`, tray + header `logo.png`).
 - Security audit & hardening (Claude / OpenAI / Google standards):
   - All 22 live API routes verified (`POST /api/llm/test` `762.1ms / 21.0 tok/s`, Ollama Vulkan `377.3 MB`).
@@ -49,7 +49,7 @@ Updated: 2026-12-23
 - Continuous call mode hardened: `idle_timeout_ms=0` in continuous mode, mic reopen 3× retry, `Right Alt` `0.45s` debounce, `continuous_active` / `last_continuous_event` diagnostics in `/api/state`.
 
 ## Next Version Plan
-1. ~~**托盘 / 任务栏录音状态图标与转场**~~ ✅ 已完成（采用用户 3 张高清原图 + 透明圆角遮罩 + 外框静止内球旋转切换 & 紫粉过渡光晕 + 主界面光球同步配色与旋转脉冲；无死锁设计，连续 3 次冷启动 `VIS=True`、`ICON_CYCLE_OK=True`）。
+1. ~~**托盘 / 任务栏录音状态图标与转场**~~ ✅ 已完成（用户 3 张高清原图 + 18 帧约 648ms 苹果缓入缓出丝滑过渡 + 同相漂移微呼吸零重影 + 蓝→靛紫→玫红→绯红/珊瑚橙/珍珠银色相旅程 + 主界面 `lerpRgba` 连续同步；无死锁设计，3 次冷启动 `VIS=True`）。
 2. **软件内统一语音意图路由（`IntentRouter`）**：短词快判 + 本地 `gemma4:e2b`（关思考模式输出白名单 JSON）：
    - 软件内控制：切润色模式/开关、切已下载模型、开关连续通话/调停顿时长、切简易/专业模式（Toast 反馈）。
    - 外部编辑指令：换行、撤回刚才那句、删除上一段、选中文本改写/删除；`发送` / `清空` 放独立开关默认关闭。

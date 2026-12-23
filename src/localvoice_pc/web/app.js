@@ -832,6 +832,15 @@
     return curr + (target - curr) * a;
   }
 
+  function lerpRgba(c1, c2, t) {
+    const k = Math.max(0, Math.min(1, t));
+    const r = Math.round(c1[0] + (c2[0] - c1[0]) * k);
+    const g = Math.round(c1[1] + (c2[1] - c1[1]) * k);
+    const b = Math.round(c1[2] + (c2[2] - c1[2]) * k);
+    const a = c1[3] + (c2[3] - c1[3]) * k;
+    return `rgba(${r},${g},${b},${a.toFixed(3)})`;
+  }
+
   function drawFourPointSparkle(ctx, cx, cy, size, rotRad, alpha) {
     ctx.save();
     ctx.translate(cx, cy);
@@ -874,19 +883,20 @@
     if (st !== orb.lastVisualState) {
       orb.lastVisualState = st;
       if (!orb.reducedMotion) {
-        orb.transitionSpin = 4.2;
+        orb.transitionSpin = 1.35;
       }
     }
     const targetRec = st === 'listening' ? 1 : 0;
     const targetProc = st === 'processing' ? 1 : 0;
-    orb.recBlend += (targetRec - orb.recBlend) * Math.min(1, dt * 6.0);
-    orb.procBlend += (targetProc - orb.procBlend) * Math.min(1, dt * 6.0);
+    const blendRate = Math.min(1, dt * 2.8);
+    orb.recBlend += (targetRec - orb.recBlend) * blendRate;
+    orb.procBlend += (targetProc - orb.procBlend) * blendRate;
 
     if (!orb.reducedMotion) {
-      orb.transitionSpin *= Math.exp(-dt * 4.5);
-      const radSpeed = (st === 'listening' ? 2.15 + orb.smoothLevel * 2.4 : st === 'processing' ? 3.8 : st === 'canceling' ? 1.6 : 1.15) + orb.transitionSpin;
+      orb.transitionSpin *= Math.exp(-dt * 2.4);
+      const radSpeed = (st === 'listening' ? 2.0 + orb.smoothLevel * 2.2 : st === 'processing' ? 3.2 : st === 'canceling' ? 1.5 : 1.1) + orb.transitionSpin;
       orb.phase = (orb.phase + radSpeed * dt) % (TWO_PI * 100);
-      const degSpeed = (st === 'listening' ? 96 + orb.smoothLevel * 120 : st === 'processing' ? 220 : st === 'canceling' ? 68 : 42) + orb.transitionSpin * 58;
+      const degSpeed = (st === 'listening' ? 86 + orb.smoothLevel * 105 : st === 'processing' ? 180 : st === 'canceling' ? 62 : 40) + orb.transitionSpin * 34;
       orb.glowDeg = (orb.glowDeg + degSpeed * dt) % 360;
     }
 
@@ -903,24 +913,52 @@
     const stateAdj = st === 'canceling' ? -0.03 : st === 'processing' ? 0.02 : 0;
     const r = baseR * (1 + idleBreath + voiceExpand + stateAdj);
 
-    // 1. Ambient outer aurora glow (Blue idle -> Magenta sweep -> Crimson recording -> Golden processing)
+    // 1. Ambient outer aurora glow (continuous Apple hue glide: Blue -> Violet -> Rose-Magenta -> Crimson -> Amber)
     const glowR = r * (1.58 + orb.listeningBlend * (0.08 + orb.smoothLevel * 0.28) + orb.procBlend * 0.06);
     const glow = ctx.createRadialGradient(cx, cy, glowR * 0.16, cx, cy, glowR);
     if (st === 'canceling') {
       glow.addColorStop(0, 'rgba(251,113,133,0.45)');
       glow.addColorStop(0.58, 'rgba(245,158,11,0.16)');
-    } else if (orb.procBlend > 0.45) {
-      glow.addColorStop(0, isLight ? 'rgba(245,158,11,0.46)' : 'rgba(252,211,77,0.52)');
-      glow.addColorStop(0.58, 'rgba(217,119,6,0.20)');
-    } else if (orb.recBlend > 0.18 && orb.recBlend < 0.82) {
-      glow.addColorStop(0, 'rgba(232,121,249,0.50)');
-      glow.addColorStop(0.58, 'rgba(192,38,211,0.22)');
-    } else if (st === 'listening') {
-      glow.addColorStop(0, isLight ? 'rgba(239,68,68,0.46)' : 'rgba(255,36,56,0.56)');
-      glow.addColorStop(0.58, isLight ? 'rgba(225,29,72,0.18)' : 'rgba(190,18,60,0.24)');
     } else {
-      glow.addColorStop(0, isLight ? 'rgba(10,132,255,0.34)' : 'rgba(56,189,248,0.44)');
-      glow.addColorStop(0.58, isLight ? 'rgba(59,130,246,0.13)' : 'rgba(139,92,246,0.18)');
+      const idleInner = isLight ? [10, 132, 255, 0.34] : [56, 189, 248, 0.44];
+      const idleMid = isLight ? [59, 130, 246, 0.13] : [107, 91, 255, 0.19];
+      const magInner = [236, 59, 154, 0.50];
+      const magMid = [168, 85, 247, 0.22];
+      const recInner = isLight ? [239, 68, 68, 0.46] : [255, 36, 56, 0.56];
+      const recMid = isLight ? [225, 29, 72, 0.18] : [190, 18, 60, 0.24];
+      const procInner = isLight ? [245, 158, 11, 0.46] : [252, 211, 77, 0.52];
+      const procMid = [217, 119, 6, 0.20];
+
+      const rb = Math.max(0, Math.min(1, orb.recBlend));
+      const pb = Math.max(0, Math.min(1, orb.procBlend));
+      const baseInner = rb < 0.5
+        ? [
+            idleInner[0] + (magInner[0] - idleInner[0]) * (rb * 2),
+            idleInner[1] + (magInner[1] - idleInner[1]) * (rb * 2),
+            idleInner[2] + (magInner[2] - idleInner[2]) * (rb * 2),
+            idleInner[3] + (magInner[3] - idleInner[3]) * (rb * 2),
+          ]
+        : [
+            magInner[0] + (recInner[0] - magInner[0]) * ((rb - 0.5) * 2),
+            magInner[1] + (recInner[1] - magInner[1]) * ((rb - 0.5) * 2),
+            magInner[2] + (recInner[2] - magInner[2]) * ((rb - 0.5) * 2),
+            magInner[3] + (recInner[3] - magInner[3]) * ((rb - 0.5) * 2),
+          ];
+      const baseMid = rb < 0.5
+        ? [
+            idleMid[0] + (magMid[0] - idleMid[0]) * (rb * 2),
+            idleMid[1] + (magMid[1] - idleMid[1]) * (rb * 2),
+            idleMid[2] + (magMid[2] - idleMid[2]) * (rb * 2),
+            idleMid[3] + (magMid[3] - idleMid[3]) * (rb * 2),
+          ]
+        : [
+            magMid[0] + (recMid[0] - magMid[0]) * ((rb - 0.5) * 2),
+            magMid[1] + (recMid[1] - magMid[1]) * ((rb - 0.5) * 2),
+            magMid[2] + (recMid[2] - magMid[2]) * ((rb - 0.5) * 2),
+            magMid[3] + (recMid[3] - magMid[3]) * ((rb - 0.5) * 2),
+          ];
+      glow.addColorStop(0, lerpRgba(baseInner, procInner, pb));
+      glow.addColorStop(0.58, lerpRgba(baseMid, procMid, pb));
     }
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = glow;
