@@ -3,6 +3,9 @@
 **完全离线可运行、隐私优先的 Windows 桌面语音输入法（本地 Sherpa-ONNX 语音识别 + 本地 Gemma 4 润色）。**  
 *Privacy-first Windows desktop voice dictation powered by offline Sherpa-ONNX ASR and local Gemma 4 polishing.*
 
+> 📱 **Android 版**在独立仓库：[poea13/Localvoice](https://github.com/poea13/Localvoice)（离线 SenseVoice 等四引擎的系统级语音输入法）。
+> Looking for the Android version? See [poea13/Localvoice](https://github.com/poea13/Localvoice).
+
 ---
 
 ## 硬件画像 / Target Hardware Profile
