@@ -13,31 +13,7 @@ import uvicorn
 
 from .config import DEFAULT_HOST, DEFAULT_PORT
 from .server import VoiceController, create_app
-
-
-def _make_tray_icon_image():
-    from pathlib import Path
-    from PIL import Image, ImageDraw
-
-    meipass = getattr(sys, "_MEIPASS", None)
-    candidates = []
-    if meipass:
-        candidates.append(Path(meipass) / "assets" / "localvoice.png")
-        candidates.append(Path(meipass) / "assets" / "localvoice.ico")
-    repo_assets = Path(__file__).resolve().parents[2] / "assets"
-    candidates.extend([repo_assets / "localvoice.png", repo_assets / "localvoice.ico"])
-    for cand in candidates:
-        if cand.exists():
-            try:
-                return Image.open(cand).convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
-            except Exception:
-                pass
-
-    size = 64
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle((4, 4, size - 4, size - 4), radius=14, fill=(10, 132, 255, 255))
-    return img
+from .status_icons import StatusIconController, create_tray_icon, get_state_tooltip
 
 
 def _wait_until_ready(url: str, timeout_sec: float = 8.0) -> bool:
@@ -49,7 +25,7 @@ def _wait_until_ready(url: str, timeout_sec: float = 8.0) -> bool:
                 return True
         except Exception:
             pass
-        time.sleep(0.08)
+        time.sleep(0.02)
     return False
 
 
@@ -96,6 +72,10 @@ def main(argv: list[str] | None = None) -> int:
 
     import webview
 
+    status_icons = StatusIconController()
+    status_icons.prewarm_async()
+    controller.add_state_listener(status_icons.set_state)
+
     window = webview.create_window(
         "LocalVoice PC",
         url=url,
@@ -121,6 +101,10 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 pass
         try:
+            status_icons.close()
+        except Exception:
+            pass
+        try:
             window.destroy()
         except Exception:
             pass
@@ -138,6 +122,25 @@ def main(argv: list[str] | None = None) -> int:
         else:
             controller.start_recording()
 
+    def _on_gui_ready() -> None:
+        deadline = time.monotonic() + 3.0
+        while not shutting_down.is_set() and time.monotonic() < deadline:
+            native = getattr(window, "native", None)
+            handle = getattr(native, "Handle", None) if native is not None else None
+            if handle is not None:
+                hwnd = 0
+                try:
+                    hwnd = int(handle.ToInt64())
+                except Exception:
+                    try:
+                        hwnd = int(handle.ToInt32())
+                    except Exception:
+                        hwnd = 0
+                if hwnd:
+                    status_icons.attach_hwnd(hwnd)
+                    return
+            time.sleep(0.02)
+
     if not args.no_tray:
         try:
             import pystray
@@ -148,13 +151,14 @@ def main(argv: list[str] | None = None) -> int:
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("退出", _quit_app),
             )
-            tray_icon = pystray.Icon("LocalVoicePC", _make_tray_icon_image(), "LocalVoice PC", menu)
+            tray_icon = create_tray_icon("LocalVoicePC", get_state_tooltip("idle"), menu, status_icons)
             threading.Thread(target=tray_icon.run, daemon=True, name="localvoice-tray").start()
+            status_icons.attach_tray(tray_icon)
         except Exception:
             tray_icon = None
 
     try:
-        webview.start(debug=False)
+        webview.start(func=_on_gui_ready, debug=False)
     finally:
         _quit_app()
     return 0

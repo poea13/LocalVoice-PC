@@ -3,21 +3,32 @@
 Updated: 2026-12-23
 
 ## Current Finalized State (Verified Live)
-- Packaged app: `dist/LocalVoicePC/LocalVoicePC.exe` (`PID 7372`, Desktop shortcut: `LocalVoice PC.lnk`)
+- Packaged app: `dist/LocalVoicePC/LocalVoicePC.exe` (`HEALTH_OK=True`, Desktop shortcut: `LocalVoice PC.lnk`, icon permanently pointed to `assets/localvoice.ico`)
+- GitHub standalone repo: `https://github.com/poea13/LocalVoice-PC` (tags `v0.1.0` / `v0.1.1`; original `poea13/Localvoice` preserved as `monorepo` remote).
+- Latest packaged archive: `dist/LocalVoicePC-v0.1.1-win64.zip` (`86.89 MiB`, `SHA-256: 2fcf21e5884a3cbd93ebd8aa2340b230866eb14885b5d1e507ff6136dc0f9234`, no models bundled).
 - **Verified Live Streaming to Cursor**: `paraformer_streaming` + Win32 `SendInput` `KEYEVENTF_UNICODE` append-only delta typing directly at the blinking cursor (`hotkey.py:type_unicode_text`), bypassing clipboard & IME, releasing lingering `Alt` on first chunk, appending only tail delta on stop (zero duplication).
 - **VAD Auto-Endpointing**: `auto_vad=True`, `vad_silence_ms=1800` (500–4000ms), `vad_threshold=0.008` (0.003–0.12), EMA smoothing + 0.65× hysteresis + 240ms speech onset + 20s idle timeout, atomic stop guard.
 - **UI Modes (respectful naming)**:
   - **简易模式 (`simple`)**: Clean 2-card choice between **「精简流式」** (`paraformer_streaming` + live cursor typing + 1.8s auto-stop) and **「精确模式」** (`qwen3_17b_vulkan` + 1.8s auto-stop & paste).
   - **专业模式 (`pro`)**: Full 3-tab tinkerer workspace with all 8 models, Vulkan toggle, ASR threads, VAD endpoint settings, hotkey/capture mode, hotwords & plugin packs, LLM presets/custom prompt/Base URL, privacy firewall.
 - **3. Bundled Lean Vulkan Runtime**: `vendor/vulkan_runtime/` (6 DLLs, `54.97 MB`, detached from `D:\软件\llama-cpp`).
-- `pytest -q`: **63 passed, 0 failed**; `node --check app.js`: exit 0.
+- `pytest -q`: **72 passed, 0 failed**; `node --check app.js`: exit 0.
 - Clean 4-tab Pro layout: **语音 (`console`) · 本地模型 (`models`) · API 接口 (`api`) · 设置 (`settings`)** (Simple mode still hides advanced tabs).
 - RTX 5090 / high-VRAM tier cards in **本地模型** (`FireRedASR2-LLM 8B`, `Whisper Large v3 Turbo`) with direct ModelScope / GitHub download links.
-- Forced Arabic numerals (`force_arabic_digits=True` default): dual layer via deterministic `asr.normalize_arabic_digits()` + `llm.py` `CLEAN`/`FORMAL` prompt rules (`五零九零→5090`, `一点七B→1.7B`, `百分之五十九→59%`, `十二月二十三日→12月23日`), preserving everyday idioms (`一点也不`, `一直`, `一起`, `一下`).
-- Startup optimizations & icon:
+- Forced standard `0-9` digits (`force_arabic_digits=True` default) & anti-drift LLM prompts: dual layer via deterministic `asr.normalize_arabic_digits()` + `llm.py` pure-ZH (`_POLISH_SYSTEM_PROMPTS_ZH`) / pure-EN prompts (`0-9` only, no `"Arabic numerals"` ambiguity, `normalize_output_digits()` converts `٠-٩`/`۰-۹`→`0-9`, `has_unexpected_arabic_script()` falls back safely to raw ASR text). Verified live on `gemma4:e2b` (`CLEAN`/`FORMAL` ZH & EN, `TRANSLATE_EN`).
+- Startup & toggle optimizations + dynamic status-ring icons:
   - `_TokenEmbeddingLookup` lazy row-only Q8_0 dequantization (saves `~1.24 GB` RAM), parallel ONNX + Vulkan load, `n_ctx=2048`.
-  - Pure-memory `GET /api/health` for instant GUI window popup.
-  - Icon matched to Android `local-voice-ime` `432x432` **Liquid Prism Orb** (tight-framed inside Apple continuous squircle, multi-size `.ico`, desktop shortcut points to external `dist/LocalVoicePC/localvoice.ico`, tray + header `logo.png`).
+  - Pure-memory `GET /api/health` for instant GUI window popup; `upx=False` in `LocalVoicePC.spec` cuts cold-launch decompression & Defender scan overhead.
+  - Audio cue PCM/WAV in-memory caching + Windows `winsound.PlaySound(..., SND_MEMORY | SND_ASYNC)` (<1ms, zero PortAudio lock contention) + background `warmup_audio()`.
+  - Staggered sequential ASR → Ollama warmup (avoids 7GB Vulkan startup stampede on 4GB 680M); `llm_changed` guard in `POST /api/config` avoids spurious Ollama warmups on unrelated toggles.
+  - `GET /api/state` moved to `asyncio.to_thread` with short-TTL caches (`models_status` 3s, `ollama_status` 5s); frontend `CONSOLE_FAST_KEYS` optimistic partial re-render.
+  - **Unified Liquid Prism Taskbar & Tray Status Ring** (`src/localvoice_pc/status_icons.py`):
+    - `idle`: Cyan-blue glowing squircle halo (`#0A84FF` / `#56D0FF`, tooltip `LocalVoice PC · 待机就绪`).
+    - `recording`: Crimson-coral red glowing squircle halo (`#E8182A` / `#FF3B30`, tooltip `LocalVoice PC · 正在录音...`).
+    - `processing`: Liquid amber glowing squircle halo (`#F58200` / `#FFB31A`, tooltip `LocalVoice PC · 正在识别处理...`).
+    - Zero-lag architecture: all 3 states pre-rendered once in memory (smooth Gaussian halo, zero edge clipping, separate taskbar/tray geometry) to native Win32 `HICON` handles via `CreateIconFromResourceEx` (zero temp `.ico` writes); `_FastWin32TrayIcon` reuses cached `HICON` via `NIM_MODIFY` (`NIF_ICON | NIF_TIP`); taskbar updated via `SendMessageTimeoutW(WM_SETICON)` on a single coalescing worker thread (`set_state` <0.05ms).
+    - Verified live on packaged `LocalVoicePC.exe`: cold start `/api/health` `2597 ms`, `/api/state` `29 ms` cached, `POST /api/record/start` `243 ms`, `POST /api/record/cancel` `61 ms`, and `WM_GETICON` switches cleanly across `idle` → `recording` → `idle`.
+  - Icon matched to Android `local-voice-ime` `432x432` **Liquid Prism Orb** (tight-framed inside Apple continuous squircle, multi-size `.ico`, desktop shortcut points to external `assets/localvoice.ico`, tray + header `logo.png`).
 - Security audit & hardening (Claude / OpenAI / Google standards):
   - All 22 live API routes verified (`POST /api/llm/test` `762.1ms / 21.0 tok/s`, Ollama Vulkan `377.3 MB`).
   - Enabled `resolve_dns=True` for `CUSTOM_API` LLM calls and model downloads (DNS rebinding SSRF guard).
@@ -30,6 +41,13 @@ Updated: 2026-12-23
 - Top-left Orb dual-dropdown quick model switchers synced bidirectionally with `本地模型`, plus `POST /api/ollama/delete` for Ollama models.
 - Hotwords fix: kept strictly for `gemma4:e2b` polishing (no longer injected into `Qwen3-ASR 1.7B` system prompt) to eliminate verbatim 414-char hotword hallucinations.
 - Continuous call mode hardened: `idle_timeout_ms=0` in continuous mode, mic reopen 3× retry, `Right Alt` `0.45s` debounce, `continuous_active` / `last_continuous_event` diagnostics in `/api/state`.
+
+## Next Version Plan
+1. ~~**托盘 / 任务栏录音红圈指示**~~ ✅ 已完成（液态棱镜风格：待机青蓝 / 录音绯红 / 处理琥珀，纯内存 `HICON` 零磁盘 IO + 异步合并线程零卡顿）。
+2. **软件内统一语音意图路由（`IntentRouter`）**：短词快判 + 本地 `gemma4:e2b`（关思考模式输出白名单 JSON）：
+   - 软件内控制：切润色模式/开关、切已下载模型、开关连续通话/调停顿时长、切简易/专业模式（Toast 反馈）。
+   - 外部编辑指令：换行、撤回刚才那句、删除上一段、选中文本改写/删除；`发送` / `清空` 放独立开关默认关闭。
+3. **可选**：在 `poea13/LocalVoice-PC` 发布 `v0.1.1` Release 页面、同步更新 `README.md`。
 
 ## Future Plan (Next Week when Quota Resets)
 - Optional Rust shell rewrite (reusing `web/` + `vendor/vulkan_runtime/` + `sherpa-onnx-c-api.dll` + `onnxruntime.dll` via `libloading`; machine has `rustc 1.100.1` `stable-x86_64-pc-windows-gnu` self-contained).

@@ -9,7 +9,7 @@ import queue
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,7 +18,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from .asr import OfflineAsrEngine, normalize_arabic_digits
-from .audio import AudioRecorder, play_cue
+from .audio import AudioRecorder, play_cue, warmup_audio
 from .config import (
     DEFAULT_HOST,
     DEFAULT_HOTWORDS,
@@ -176,6 +176,7 @@ class VoiceController:
         )
         self._state_lock = threading.Lock()
         self._recording_state = "idle"  # idle | recording | processing
+        self._state_listeners: list[Callable[[str], None]] = []
         self._downloading_models: set[str] = set()
         self._hardware_cache = get_hardware_profile()
         self._last_external_hwnd: int = 0
@@ -189,6 +190,9 @@ class VoiceController:
         self._stream_alt_released: bool = False
         self._continuous_active: bool = False
         self._last_continuous_event: str = ""
+        self._cache_lock = threading.Lock()
+        self._models_status_cache: tuple[float, dict[str, Any]] | None = None
+        self._ollama_status_cache: tuple[float, str, dict[str, Any]] | None = None
         cfg = self.store.get_config()
         self.hotkeys = GlobalHotkeyManager(
             hotkey=cfg.hotkey,
@@ -204,6 +208,20 @@ class VoiceController:
         with self._state_lock:
             return self._recording_state
 
+    def add_state_listener(self, callback: Callable[[str], None]) -> None:
+        with self._state_lock:
+            if callback not in self._state_listeners:
+                self._state_listeners.append(callback)
+
+    def _notify_state_listeners(self, state: str) -> None:
+        with self._state_lock:
+            listeners = list(self._state_listeners)
+        for cb in listeners:
+            try:
+                cb(state)
+            except Exception:
+                pass
+
     def _set_state(self, state: str, extra: dict[str, Any] | None = None) -> None:
         with self._state_lock:
             self._recording_state = state
@@ -211,6 +229,7 @@ class VoiceController:
         if extra:
             msg.update(extra)
         self.ws_hub.broadcast(msg)
+        self._notify_state_listeners(state)
 
     def _on_audio_level(self, bands: dict[str, float]) -> None:
         self.ws_hub.broadcast(
@@ -329,14 +348,54 @@ class VoiceController:
         except Exception:
             return None
 
+    def invalidate_caches(self, *, models: bool = False, ollama: bool = False) -> None:
+        with self._cache_lock:
+            if models:
+                self._models_status_cache = None
+            if ollama:
+                self._ollama_status_cache = None
+
+    def _get_models_status_cached(self, *, force: bool = False, ttl_sec: float = 3.0) -> dict[str, Any]:
+        now = time.monotonic()
+        if not force:
+            with self._cache_lock:
+                if self._models_status_cache is not None and (now - self._models_status_cache[0]) < ttl_sec:
+                    return self._models_status_cache[1]
+        data = get_all_models_status()
+        with self._cache_lock:
+            self._models_status_cache = (now, data)
+        return data
+
+    def _get_ollama_status_cached(
+        self,
+        endpoint: str,
+        *,
+        force: bool = False,
+        ttl_sec: float = 5.0,
+        timeout_sec: float = 0.5,
+    ) -> dict[str, Any]:
+        now = time.monotonic()
+        if not force:
+            with self._cache_lock:
+                if (
+                    self._ollama_status_cache is not None
+                    and self._ollama_status_cache[1] == endpoint
+                    and (now - self._ollama_status_cache[0]) < ttl_sec
+                ):
+                    return self._ollama_status_cache[2]
+        data = get_ollama_status(endpoint, timeout_sec=timeout_sec)
+        with self._cache_lock:
+            self._ollama_status_cache = (now, endpoint, data)
+        return data
+
     def get_state_snapshot(self) -> dict[str, Any]:
         cfg = self.store.get_config()
         ollama_ep = cfg.llm_base_url if ":11434" in (cfg.llm_base_url or "") else "http://127.0.0.1:11434"
         return {
             "config": cfg.to_public_dict(),
             "hardware": self._hardware_cache,
-            "models_status": get_all_models_status(),
-            "ollama_status": get_ollama_status(ollama_ep),
+            "models_status": self._get_models_status_cached(),
+            "ollama_status": self._get_ollama_status_cached(ollama_ep, timeout_sec=0.5),
             "recording_state": self.recording_state,
             "continuous_active": self._continuous_active,
             "last_continuous_event": self._last_continuous_event,
@@ -380,6 +439,7 @@ class VoiceController:
         self.ws_hub.broadcast(
             {"type": "state_changed", "recording_state": "recording", "continuous_active": self._continuous_active}
         )
+        self._notify_state_listeners("recording")
         return {"ok": True, "recording_state": "recording", "continuous_active": self._continuous_active}
 
     def cancel_recording(self) -> dict[str, Any]:
@@ -432,6 +492,7 @@ class VoiceController:
             }
 
         self.ws_hub.broadcast({"type": "state_changed", "recording_state": "processing"})
+        self._notify_state_listeners("processing")
         self.ws_hub.broadcast(
             {"type": "audio_level", "level": 0.0, "low": 0.0, "mid": 0.0, "high": 0.0, "state": "processing"}
         )
@@ -579,8 +640,13 @@ class VoiceController:
             try:
                 _progress(1, f"Starting {mt} download ({source})...")
                 download_model(mt, source=source, custom_url=custom_url, progress_cb=_progress)
+                self.invalidate_caches(models=True)
                 self.ws_hub.broadcast(
-                    {"type": "state_changed", "recording_state": self.recording_state, "models_status": get_all_models_status()}
+                    {
+                        "type": "state_changed",
+                        "recording_state": self.recording_state,
+                        "models_status": self._get_models_status_cached(force=True),
+                    }
                 )
             except Exception as exc:
                 self.ws_hub.broadcast(
@@ -627,8 +693,12 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
         ctrl.ws_hub.bind_loop(asyncio.get_running_loop())
         if enable_hotkeys:
             ctrl.hotkeys.start()
-            # Pre-warm the active ASR model (e.g. resident Qwen3-ASR-1.7B) and local Ollama if polishing is enabled
-            def _warmup_asr() -> None:
+            # Warm PortAudio + cached cues immediately so the very first toggle is instantaneous.
+            threading.Thread(target=warmup_audio, daemon=True, name="audio-warmup").start()
+
+            # Staggered sequential warmup avoids concurrent 7GB Vulkan loading on 4GB iGPUs.
+            def _staggered_warmup() -> None:
+                time.sleep(0.45)
                 try:
                     cfg = ctrl.store.get_config()
                     ctrl.asr.ensure_loaded(
@@ -638,18 +708,17 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
                     )
                 except Exception:
                     pass
-
-            def _warmup_ollama() -> None:
+                time.sleep(0.25)
                 try:
                     cfg = ctrl.store.get_config()
                     if cfg.llm_enabled and ":11434" in (cfg.llm_base_url or ""):
                         if ensure_ollama_running(cfg.llm_base_url, wait_sec=8.0, use_vulkan=cfg.use_vulkan):
                             warm_ollama_model(cfg.llm_base_url, cfg.llm_model, keep_alive="30m")
+                            ctrl.invalidate_caches(ollama=True)
                 except Exception:
                     pass
 
-            threading.Thread(target=_warmup_asr, daemon=True, name="asr-warmup").start()
-            threading.Thread(target=_warmup_ollama, daemon=True, name="ollama-warmup").start()
+            threading.Thread(target=_staggered_warmup, daemon=True, name="staggered-warmup").start()
 
             def _track_focus() -> None:
                 while not ctrl._focus_stop.is_set():
@@ -713,7 +782,7 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
 
     @app.get("/api/state")
     async def api_state():
-        return ctrl.get_state_snapshot()
+        return await asyncio.to_thread(ctrl.get_state_snapshot)
 
     @app.post("/api/config")
     async def api_config(request: Request):
@@ -739,10 +808,19 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
                         pass
 
                 threading.Thread(target=_rewarm, daemon=True, name="asr-rewarm").start()
-            if updated.llm_enabled and ":11434" in (updated.llm_base_url or ""):
+            llm_changed = (
+                updated.llm_enabled != prev_cfg.llm_enabled
+                or updated.llm_base_url != prev_cfg.llm_base_url
+                or updated.llm_model != prev_cfg.llm_model
+                or updated.use_vulkan != prev_cfg.use_vulkan
+            )
+            if llm_changed and updated.llm_enabled and ":11434" in (updated.llm_base_url or ""):
+                ctrl.invalidate_caches(ollama=True)
+
                 def _start_and_warm() -> None:
                     if ensure_ollama_running(updated.llm_base_url, wait_sec=8.0, use_vulkan=updated.use_vulkan):
                         warm_ollama_model(updated.llm_base_url, updated.llm_model, keep_alive="30m")
+                        ctrl.invalidate_caches(ollama=True)
 
                 threading.Thread(
                     target=_start_and_warm,
@@ -815,7 +893,8 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
             status = delete_model(mt, allow_external=body.confirm_external)
             if ctrl.asr.loaded_model == mt:
                 ctrl.asr.unload()
-            models_status = get_all_models_status()
+            ctrl.invalidate_caches(models=True)
+            models_status = ctrl._get_models_status_cached(force=True)
             cfg = ctrl.store.get_config()
             if cfg.active_model == mt:
                 fallback = next(
@@ -879,14 +958,15 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
     async def api_ollama_status():
         cfg = ctrl.store.get_config()
         ep = cfg.llm_base_url if ":11434" in (cfg.llm_base_url or "") else "http://127.0.0.1:11434"
-        return await asyncio.to_thread(get_ollama_status, ep)
+        return await asyncio.to_thread(ctrl._get_ollama_status_cached, ep, force=True, timeout_sec=1.5)
 
     @app.post("/api/ollama/start")
     async def api_ollama_start():
         cfg = ctrl.store.get_config()
         ep = cfg.llm_base_url if ":11434" in (cfg.llm_base_url or "") else "http://127.0.0.1:11434"
         ok = await asyncio.to_thread(ensure_ollama_running, ep, wait_sec=10.0)
-        status = await asyncio.to_thread(get_ollama_status, ep)
+        ctrl.invalidate_caches(ollama=True)
+        status = await asyncio.to_thread(ctrl._get_ollama_status_cached, ep, force=True, timeout_sec=1.5)
         ctrl.ws_hub.broadcast(
             {"type": "state_changed", "recording_state": ctrl.recording_state, "ollama_status": status}
         )
@@ -907,6 +987,7 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
 
             try:
                 status = install_ollama_winget(progress_cb=_progress)
+                ctrl.invalidate_caches(ollama=True)
                 ctrl.ws_hub.broadcast(
                     {"type": "state_changed", "recording_state": ctrl.recording_state, "ollama_status": status}
                 )
@@ -941,6 +1022,7 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
 
             try:
                 status = pull_ollama_model(model_name, endpoint=ep, progress_cb=_progress)
+                ctrl.invalidate_caches(ollama=True)
                 ctrl.ws_hub.broadcast(
                     {"type": "state_changed", "recording_state": ctrl.recording_state, "ollama_status": status}
                 )
@@ -964,6 +1046,7 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
         ep = cfg.llm_base_url if ":11434" in (cfg.llm_base_url or "") else "http://127.0.0.1:11434"
         try:
             status = await asyncio.to_thread(delete_ollama_model, model_name, ep)
+            ctrl.invalidate_caches(ollama=True)
             if cfg.llm_model == model_name and ":11434" in (cfg.llm_base_url or ""):
                 cfg = ctrl.store.update_config({"llm_enabled": False})
             ctrl.ws_hub.broadcast(

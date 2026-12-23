@@ -1712,7 +1712,25 @@
     }
   }
 
+  const CONSOLE_FAST_KEYS = new Set([
+    'auto_paste',
+    'auto_vad',
+    'vad_continuous',
+    'sound_cues',
+    'force_arabic_digits',
+    'vad_silence_ms',
+    'vad_threshold',
+    'llm_polish_mode',
+  ]);
+
   async function patchConfig(partial, quiet = false) {
+    const keys = Object.keys(partial || {});
+    const isFastConsolePatch = keys.length > 0 && keys.every((k) => CONSOLE_FAST_KEYS.has(k));
+    if (isFastConsolePatch) {
+      normalizeConfig(partial);
+      renderConsole();
+      renderSettings();
+    }
     try {
       const res = await apiFetch('/api/config', {
         method: 'POST',
@@ -1721,10 +1739,16 @@
       if (res && res.config) normalizeConfig(res.config);
       else normalizeConfig(partial);
       if (res && res.api_key_masks) state.apiKeyMasks = res.api_key_masks;
-      renderAll(false);
+      if (isFastConsolePatch) {
+        renderConsole();
+        renderSettings();
+      } else {
+        renderAll(false);
+      }
       if (!quiet) showToast(t('common.saved'), 'ok', 1600);
       return res;
     } catch (err) {
+      if (isFastConsolePatch) loadState(false);
       showToast(`${t('toast.errorPrefix')}${err.message}`, 'err');
       throw err;
     }

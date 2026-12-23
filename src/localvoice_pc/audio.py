@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
+import sys
 import threading
 import time
-from typing import Callable
+from typing import Any, Callable
+import wave
 
 import numpy as np
 
@@ -38,14 +41,40 @@ def _one_pole_lowpass(signal: np.ndarray, sample_rate: int, cutoff_hz: float = 9
     return _pass(_pass(signal.astype(np.float32, copy=False)))
 
 
+_CUE_PCM_CACHE: dict[tuple[str, int], np.ndarray] = {}
+_CUE_WAV_CACHE: dict[tuple[str, int], bytes] = {}
+_CUE_CACHE_LOCK = threading.Lock()
+_AUDIO_WARMED = False
+_AUDIO_WARM_LOCK = threading.Lock()
+
+
+def _pcm_to_wav_bytes(pcm: np.ndarray, sample_rate: int) -> bytes:
+    """Convert float32 mono PCM in [-1, 1] to 16-bit PCM WAV bytes for winsound."""
+    int16 = np.clip(pcm * 32767.0, -32768.0, 32767.0).astype("<i2")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(int16.tobytes())
+    return buf.getvalue()
+
+
 def synthesize_cue(kind: str, sample_rate: int = CUE_SAMPLE_RATE) -> np.ndarray:
-    """Synthesize warm velvet pad chord cues using pure numpy.
+    """Synthesize warm velvet pad chord cues using pure numpy (cached per kind/rate).
 
     - start: Dmaj9/A (340ms), low-mid 220-370Hz, ~100ms swell, lowpass ~950Hz
     - stop:  D5/A    (300ms), low-mid 220-370Hz, ~100ms swell, lowpass ~950Hz
     - cancel: G/A    (240ms), low-mid 196-330Hz, ~100ms swell, lowpass ~950Hz
     """
     k = (kind or "start").strip().lower()
+    sr = int(sample_rate)
+    cache_key = (k, sr)
+    with _CUE_CACHE_LOCK:
+        cached = _CUE_PCM_CACHE.get(cache_key)
+    if cached is not None:
+        return cached.copy()
+
     if k == "start":
         duration_ms = 340
         # Dmaj9/A voiced warm in 220-370Hz: A3, D4, E4, F#4
@@ -67,9 +96,9 @@ def synthesize_cue(kind: str, sample_rate: int = CUE_SAMPLE_RATE) -> np.ndarray:
     else:
         raise ValueError(f"Unknown cue kind: {kind!r}")
 
-    n_samples = int(round(sample_rate * duration_ms / 1000.0))
-    t = np.arange(n_samples, dtype=np.float32) / float(sample_rate)
-    wave = np.zeros(n_samples, dtype=np.float32)
+    n_samples = int(round(sr * duration_ms / 1000.0))
+    t = np.arange(n_samples, dtype=np.float32) / float(sr)
+    wave_buf = np.zeros(n_samples, dtype=np.float32)
 
     for freq, gain in zip(freqs, gains):
         # Soft velvet tone: fundamental + subtle 2nd/3rd warm overtones + tiny detune shimmer
@@ -80,30 +109,73 @@ def synthesize_cue(kind: str, sample_rate: int = CUE_SAMPLE_RATE) -> np.ndarray:
             + 0.05 * np.sin(3.0 * phase + 0.4)
             + 0.18 * np.sin(2.0 * np.pi * (freq * 1.003) * t + 0.7)
         )
-        wave += float(gain) * voice.astype(np.float32)
+        wave_buf += float(gain) * voice.astype(np.float32)
 
     # ~100ms raised-cosine swell + smooth tail fade-out
-    attack_n = min(int(round(sample_rate * 0.100)), max(1, n_samples // 2))
+    attack_n = min(int(round(sr * 0.100)), max(1, n_samples // 2))
     release_n = max(1, n_samples - attack_n)
     env = np.empty(n_samples, dtype=np.float32)
     env[:attack_n] = np.sin(np.linspace(0.0, np.pi / 2.0, attack_n, dtype=np.float32)) ** 2
     env[attack_n:] = np.cos(np.linspace(0.0, np.pi / 2.0, release_n, dtype=np.float32)) ** 2
 
-    shaped = wave * env
-    filtered = _one_pole_lowpass(shaped, sample_rate, cutoff_hz=950.0)
+    shaped = wave_buf * env
+    filtered = _one_pole_lowpass(shaped, sr, cutoff_hz=950.0)
     max_abs = float(np.max(np.abs(filtered))) if filtered.size else 0.0
     if max_abs > 1e-6:
         filtered = filtered * (peak / max_abs)
-    return filtered.astype(np.float32)
+    out = filtered.astype(np.float32)
+    wav_bytes = _pcm_to_wav_bytes(out, sr)
+    with _CUE_CACHE_LOCK:
+        _CUE_PCM_CACHE[cache_key] = out
+        _CUE_WAV_CACHE[cache_key] = wav_bytes
+    return out.copy()
+
+
+def warmup_audio() -> None:
+    """Pre-synthesize cached cues and initialize PortAudio once off the UI path."""
+    global _AUDIO_WARMED
+    with _AUDIO_WARM_LOCK:
+        if _AUDIO_WARMED:
+            return
+        for kind in ("start", "stop", "cancel"):
+            try:
+                synthesize_cue(kind, CUE_SAMPLE_RATE)
+            except Exception:
+                pass
+        try:
+            import sounddevice as sd
+
+            sd.query_devices()
+        except Exception:
+            pass
+        _AUDIO_WARMED = True
 
 
 def play_cue(kind: str, *, blocking: bool = False) -> None:
-    """Play a velvet pad chord cue without crashing if no audio output device exists."""
+    """Play a velvet pad chord cue without blocking or contending with PortAudio input."""
+    k = (kind or "start").strip().lower()
+    if sys.platform == "win32" and not blocking:
+        try:
+            import winsound
+
+            cache_key = (k, CUE_SAMPLE_RATE)
+            with _CUE_CACHE_LOCK:
+                wav_bytes = _CUE_WAV_CACHE.get(cache_key)
+            if wav_bytes is None:
+                synthesize_cue(k, CUE_SAMPLE_RATE)
+                with _CUE_CACHE_LOCK:
+                    wav_bytes = _CUE_WAV_CACHE.get(cache_key)
+            if wav_bytes is not None:
+                winsound.PlaySound(wav_bytes, winsound.SND_MEMORY | winsound.SND_ASYNC)
+                return
+        except Exception:
+            pass
+
     def _run() -> None:
         try:
             import sounddevice as sd
 
-            pcm = synthesize_cue(kind, CUE_SAMPLE_RATE)
+            pcm = synthesize_cue(k, CUE_SAMPLE_RATE)
             sd.play(pcm, samplerate=CUE_SAMPLE_RATE, blocking=True)
         except Exception:
             pass
@@ -111,7 +183,7 @@ def play_cue(kind: str, *, blocking: bool = False) -> None:
     if blocking:
         _run()
     else:
-        t = threading.Thread(target=_run, daemon=True, name=f"cue-{kind}")
+        t = threading.Thread(target=_run, daemon=True, name=f"cue-{k}")
         t.start()
 
 

@@ -26,6 +26,15 @@ def test_synthesize_cue_unknown_raises() -> None:
         synthesize_cue("unknown")
 
 
+def test_synthesize_cue_cached_returns_independent_copy() -> None:
+    first = synthesize_cue("start", sample_rate=CUE_SAMPLE_RATE)
+    first_copy = first.copy()
+    first[:] = 0.0
+    second = synthesize_cue("start", sample_rate=CUE_SAMPLE_RATE)
+    assert second is not first
+    assert np.array_equal(second, first_copy)
+
+
 def test_trailing_silence_padding_160ms() -> None:
     samples = np.ones(1600, dtype=np.float32) * 0.25
     padded = pad_trailing_silence(samples, sample_rate=SAMPLE_RATE, silence_ms=160)

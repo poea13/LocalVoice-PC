@@ -115,3 +115,68 @@ def test_websocket_connects(client: tuple[TestClient, Path]) -> None:
         msg = ws.receive_json()
         assert msg["type"] == "state_changed"
         assert "recording_state" in msg
+
+
+def test_post_config_toggle_does_not_trigger_ollama_warmup(
+    client: tuple[TestClient, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tc, _tmp = client
+    import localvoice_pc.server as server_mod
+
+    # First enable local Ollama config
+    r_init = tc.post(
+        "/api/config",
+        json={"llm_enabled": True, "llm_base_url": "http://127.0.0.1:11434/v1", "llm_model": "gemma4:e2b"},
+    )
+    assert r_init.status_code == 200
+
+    called = []
+
+    def _fail_ensure(*args, **kwargs):
+        called.append(("ensure", args, kwargs))
+        return False
+
+    def _fail_warm(*args, **kwargs):
+        called.append(("warm", args, kwargs))
+        return False
+
+    monkeypatch.setattr(server_mod, "ensure_ollama_running", _fail_ensure)
+    monkeypatch.setattr(server_mod, "warm_ollama_model", _fail_warm)
+
+    r_toggle = tc.post("/api/config", json={"vad_continuous": True, "auto_vad": True})
+    assert r_toggle.status_code == 200
+    assert called == []
+
+
+def test_state_listener_notified_on_record_lifecycle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+
+    store = ConfigStore(data_dir=tmp_path)
+    ctrl = VoiceController(config_store=store)
+    events: list[str] = []
+    ctrl.add_state_listener(events.append)
+
+    monkeypatch.setattr(ctrl.recorder, "start", lambda: None)
+    monkeypatch.setattr(ctrl.recorder, "cancel", lambda: None)
+    monkeypatch.setattr(ctrl.recorder, "stop", lambda: np.zeros(1600, dtype=np.float32))
+    monkeypatch.setattr(ctrl, "_start_streaming_session", lambda cfg: None)
+    monkeypatch.setattr(
+        ctrl.asr,
+        "transcribe",
+        lambda *args, **kwargs: {"text": "", "asr_ms": 1.0},
+    )
+
+    # Cancel lifecycle: recording -> idle
+    assert ctrl.start_recording()["ok"] is True
+    assert ctrl.cancel_recording()["ok"] is True
+    assert events[-2:] == ["recording", "idle"]
+
+    # Stop lifecycle: recording -> processing -> idle
+    events.clear()
+    assert ctrl.start_recording()["ok"] is True
+    assert ctrl.stop_recording(auto_paste_override=False)["ok"] is True
+    assert events == ["recording", "processing", "idle"]
