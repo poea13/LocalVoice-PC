@@ -795,6 +795,10 @@
     smoothMid: 0,
     smoothHigh: 0,
     listeningBlend: 0,
+    recBlend: 0,
+    procBlend: 0,
+    lastVisualState: 'idle',
+    transitionSpin: 0,
     lastTime: 0,
     rafId: 0,
     reducedMotion: false,
@@ -867,10 +871,22 @@
     const targetBlend = st === 'listening' ? 1 : 0;
     orb.listeningBlend += (targetBlend - orb.listeningBlend) * Math.min(1, dt * 6.5);
 
+    if (st !== orb.lastVisualState) {
+      orb.lastVisualState = st;
+      if (!orb.reducedMotion) {
+        orb.transitionSpin = 4.2;
+      }
+    }
+    const targetRec = st === 'listening' ? 1 : 0;
+    const targetProc = st === 'processing' ? 1 : 0;
+    orb.recBlend += (targetRec - orb.recBlend) * Math.min(1, dt * 6.0);
+    orb.procBlend += (targetProc - orb.procBlend) * Math.min(1, dt * 6.0);
+
     if (!orb.reducedMotion) {
-      const radSpeed = st === 'listening' ? 2.15 + orb.smoothLevel * 2.4 : st === 'processing' ? 3.6 : st === 'canceling' ? 1.6 : 1.15;
+      orb.transitionSpin *= Math.exp(-dt * 4.5);
+      const radSpeed = (st === 'listening' ? 2.15 + orb.smoothLevel * 2.4 : st === 'processing' ? 3.8 : st === 'canceling' ? 1.6 : 1.15) + orb.transitionSpin;
       orb.phase = (orb.phase + radSpeed * dt) % (TWO_PI * 100);
-      const degSpeed = st === 'listening' ? 96 + orb.smoothLevel * 120 : st === 'processing' ? 210 : st === 'canceling' ? 68 : 42;
+      const degSpeed = (st === 'listening' ? 96 + orb.smoothLevel * 120 : st === 'processing' ? 220 : st === 'canceling' ? 68 : 42) + orb.transitionSpin * 58;
       orb.glowDeg = (orb.glowDeg + degSpeed * dt) % 360;
     }
 
@@ -887,21 +903,24 @@
     const stateAdj = st === 'canceling' ? -0.03 : st === 'processing' ? 0.02 : 0;
     const r = baseR * (1 + idleBreath + voiceExpand + stateAdj);
 
-    // 1. Ambient outer aurora glow
-    const glowR = r * (1.56 + orb.listeningBlend * (0.08 + orb.smoothLevel * 0.28));
-    const glow = ctx.createRadialGradient(cx, cy, glowR * 0.18, cx, cy, glowR);
+    // 1. Ambient outer aurora glow (Blue idle -> Magenta sweep -> Crimson recording -> Golden processing)
+    const glowR = r * (1.58 + orb.listeningBlend * (0.08 + orb.smoothLevel * 0.28) + orb.procBlend * 0.06);
+    const glow = ctx.createRadialGradient(cx, cy, glowR * 0.16, cx, cy, glowR);
     if (st === 'canceling') {
       glow.addColorStop(0, 'rgba(251,113,133,0.45)');
       glow.addColorStop(0.58, 'rgba(245,158,11,0.16)');
+    } else if (orb.procBlend > 0.45) {
+      glow.addColorStop(0, isLight ? 'rgba(245,158,11,0.46)' : 'rgba(252,211,77,0.52)');
+      glow.addColorStop(0.58, 'rgba(217,119,6,0.20)');
+    } else if (orb.recBlend > 0.18 && orb.recBlend < 0.82) {
+      glow.addColorStop(0, 'rgba(232,121,249,0.50)');
+      glow.addColorStop(0.58, 'rgba(192,38,211,0.22)');
     } else if (st === 'listening') {
-      glow.addColorStop(0, isLight ? 'rgba(37,99,235,0.34)' : 'rgba(34,211,238,0.48)');
-      glow.addColorStop(0.58, isLight ? 'rgba(124,58,237,0.13)' : 'rgba(139,92,246,0.22)');
-    } else if (st === 'processing') {
-      glow.addColorStop(0, isLight ? 'rgba(139,92,246,0.34)' : 'rgba(168,85,247,0.44)');
-      glow.addColorStop(0.58, 'rgba(56,189,248,0.16)');
+      glow.addColorStop(0, isLight ? 'rgba(239,68,68,0.46)' : 'rgba(255,36,56,0.56)');
+      glow.addColorStop(0.58, isLight ? 'rgba(225,29,72,0.18)' : 'rgba(190,18,60,0.24)');
     } else {
-      glow.addColorStop(0, isLight ? 'rgba(37,99,235,0.24)' : 'rgba(66,133,244,0.34)');
-      glow.addColorStop(0.58, isLight ? 'rgba(124,58,237,0.10)' : 'rgba(139,92,246,0.16)');
+      glow.addColorStop(0, isLight ? 'rgba(10,132,255,0.34)' : 'rgba(56,189,248,0.44)');
+      glow.addColorStop(0.58, isLight ? 'rgba(59,130,246,0.13)' : 'rgba(139,92,246,0.18)');
     }
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = glow;
@@ -909,7 +928,7 @@
     ctx.arc(cx, cy, glowR, 0, TWO_PI);
     ctx.fill();
 
-    // 2. Voice-driven concentric ripple rings
+    // 2. Voice-driven concentric ripple rings (crimson-pink matching recording artwork)
     if (st === 'listening' || orb.listeningBlend > 0.04) {
       const rippleBase = (orb.phase / TWO_PI) % 1;
       for (let i = 0; i < 3; i++) {
@@ -921,9 +940,9 @@
         ctx.arc(cx, cy, rr, 0, TWO_PI);
         ctx.lineWidth = 1.8;
         ctx.strokeStyle = i === 0
-          ? `rgba(34,211,238,${alpha.toFixed(3)})`
+          ? `rgba(255,56,76,${alpha.toFixed(3)})`
           : i === 1
-            ? `rgba(99,102,241,${alpha.toFixed(3)})`
+            ? `rgba(244,63,94,${alpha.toFixed(3)})`
             : `rgba(232,121,249,${alpha.toFixed(3)})`;
         ctx.stroke();
       }
@@ -952,12 +971,20 @@
       baseGrad.addColorStop(0, '#FB7185');
       baseGrad.addColorStop(0.55, '#BE123C');
       baseGrad.addColorStop(1, '#4C0519');
+    } else if (st === 'processing') {
+      baseGrad.addColorStop(0, '#FCD34D');
+      baseGrad.addColorStop(0.52, '#B45309');
+      baseGrad.addColorStop(1, '#271405');
+    } else if (st === 'listening') {
+      baseGrad.addColorStop(0, '#9F1239');
+      baseGrad.addColorStop(0.5, '#4C0519');
+      baseGrad.addColorStop(1, '#14050B');
     } else if (isLight) {
       baseGrad.addColorStop(0, '#60A5FA');
       baseGrad.addColorStop(0.5, '#3B82F6');
       baseGrad.addColorStop(1, '#1E1B4B');
     } else {
-      baseGrad.addColorStop(0, '#1D4ED8');
+      baseGrad.addColorStop(0, '#0A84FF');
       baseGrad.addColorStop(0.55, '#1E1B4B');
       baseGrad.addColorStop(1, '#070B14');
     }
@@ -973,12 +1000,26 @@
           { color: 'rgba(251,113,133,0.72)', spd: -1.4, amp: 0.38, rad: 0.62, off: 2.1 },
           { color: 'rgba(249,115,22,0.68)', spd: 0.9, amp: 0.32, rad: 0.56, off: 4.2 },
         ]
-      : [
-          { color: 'rgba(56,189,248,0.86)', spd: 1.15, amp: 0.36 + orb.smoothLow * 0.2, rad: 0.72, off: 0 },
-          { color: 'rgba(139,92,246,0.82)', spd: -0.95, amp: 0.34 + orb.smoothMid * 0.22, rad: 0.68, off: 2.0 },
-          { color: 'rgba(232,121,249,0.74)', spd: 1.45, amp: 0.3 + orb.smoothHigh * 0.22, rad: 0.6, off: 4.1 },
-          { color: 'rgba(52,211,153,0.58)', spd: -1.25, amp: 0.28 + orb.smoothLevel * 0.2, rad: 0.52, off: 1.0 },
-        ];
+      : st === 'processing'
+        ? [
+            { color: 'rgba(252,211,77,0.90)', spd: 1.65, amp: 0.38, rad: 0.72, off: 0 },
+            { color: 'rgba(245,158,11,0.86)', spd: -1.35, amp: 0.36, rad: 0.66, off: 2.1 },
+            { color: 'rgba(251,191,36,0.78)', spd: 1.9, amp: 0.32, rad: 0.58, off: 4.2 },
+            { color: 'rgba(255,237,213,0.62)', spd: -1.55, amp: 0.28, rad: 0.50, off: 1.1 },
+          ]
+        : st === 'listening'
+          ? [
+              { color: 'rgba(255,36,56,0.86)', spd: 1.45, amp: 0.38 + orb.smoothLow * 0.2, rad: 0.72, off: 0 },
+              { color: 'rgba(192,132,252,0.82)', spd: -1.15, amp: 0.34 + orb.smoothMid * 0.22, rad: 0.66, off: 2.0 },
+              { color: 'rgba(56,189,248,0.68)', spd: 1.65, amp: 0.30 + orb.smoothHigh * 0.22, rad: 0.56, off: 4.1 },
+              { color: 'rgba(244,114,182,0.72)', spd: -1.35, amp: 0.28 + orb.smoothLevel * 0.2, rad: 0.52, off: 1.0 },
+            ]
+          : [
+              { color: 'rgba(56,189,248,0.86)', spd: 1.15, amp: 0.36 + orb.smoothLow * 0.2, rad: 0.72, off: 0 },
+              { color: 'rgba(139,92,246,0.82)', spd: -0.95, amp: 0.34 + orb.smoothMid * 0.22, rad: 0.68, off: 2.0 },
+              { color: 'rgba(232,121,249,0.74)', spd: 1.45, amp: 0.3 + orb.smoothHigh * 0.22, rad: 0.6, off: 4.1 },
+              { color: 'rgba(52,211,153,0.46)', spd: -1.25, amp: 0.26 + orb.smoothLevel * 0.2, rad: 0.48, off: 1.0 },
+            ];
 
     for (const lobe of lobes) {
       const lx = cx + Math.cos(orb.phase * lobe.spd + lobe.off) * r * lobe.amp;
@@ -1017,18 +1058,22 @@
         cg.addColorStop(0.45, '#FB7185');
         cg.addColorStop(0.8, '#F97316');
         cg.addColorStop(1, '#FBBF24');
+      } else if (st === 'processing') {
+        cg.addColorStop(0, '#FDE68A');
+        cg.addColorStop(0.35, '#F59E0B');
+        cg.addColorStop(0.7, '#D97706');
+        cg.addColorStop(1, '#FDE68A');
       } else if (st === 'listening') {
-        cg.addColorStop(0, '#22D3EE');
-        cg.addColorStop(0.25, '#4285F4');
-        cg.addColorStop(0.5, '#8B5CF6');
-        cg.addColorStop(0.75, '#E879F9');
-        cg.addColorStop(0.9, '#34D399');
-        cg.addColorStop(1, '#22D3EE');
+        cg.addColorStop(0, '#FF2438');
+        cg.addColorStop(0.3, '#F43F5E');
+        cg.addColorStop(0.65, '#C084FC');
+        cg.addColorStop(0.85, '#38BDF8');
+        cg.addColorStop(1, '#FF2438');
       } else {
-        cg.addColorStop(0, 'rgba(66,133,244,0.85)');
-        cg.addColorStop(0.35, 'rgba(34,211,238,0.85)');
+        cg.addColorStop(0, 'rgba(56,189,248,0.9)');
+        cg.addColorStop(0.35, 'rgba(10,132,255,0.9)');
         cg.addColorStop(0.7, 'rgba(139,92,246,0.85)');
-        cg.addColorStop(1, 'rgba(66,133,244,0.85)');
+        cg.addColorStop(1, 'rgba(56,189,248,0.9)');
       }
       rimStyle = cg;
     }
@@ -1039,11 +1084,11 @@
     ctx.stroke();
     ctx.restore();
 
-    // 7. Processing arc spinner
+    // 7. Processing arc spinner (golden amber matching processing artwork)
     if (st === 'processing') {
       const spinStart = (orb.glowDeg * Math.PI) / 180;
       ctx.save();
-      ctx.strokeStyle = isLight ? '#6366F1' : '#38BDF8';
+      ctx.strokeStyle = isLight ? '#D97706' : '#FCD34D';
       ctx.lineWidth = 3.2;
       ctx.lineCap = 'round';
       ctx.beginPath();

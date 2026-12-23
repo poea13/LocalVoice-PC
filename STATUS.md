@@ -22,13 +22,18 @@ Updated: 2026-12-23
   - Audio cue PCM/WAV in-memory caching + Windows `winsound.PlaySound(..., SND_MEMORY | SND_ASYNC)` (<1ms, zero PortAudio lock contention) + background `warmup_audio()`.
   - Staggered sequential ASR → Ollama warmup (avoids 7GB Vulkan startup stampede on 4GB 680M); `llm_changed` guard in `POST /api/config` avoids spurious Ollama warmups on unrelated toggles.
   - `GET /api/state` moved to `asyncio.to_thread` with short-TTL caches (`models_status` 3s, `ollama_status` 5s); frontend `CONSOLE_FAST_KEYS` optimistic partial re-render.
-  - **Startup Deadlock Fix & Clean Idle Icon** (`src/localvoice_pc/status_icons.py`, `src/localvoice_pc/app.py`):
-    - Fixed WinForms/WebView2 startup freeze (`vis=0`, port `18765` blocked) caused by cross-thread unbounded `SetWindowPos(SWP_FRAMECHANGED)` and COM `ITaskbarList3` invoked before `BrowserForm.Show()` completed.
-    - Removed `SetWindowPos` and `_Win32TaskbarBridge` from the worker loop, removed `SetCurrentProcessExplicitAppUserModelID`, and gated `status_icons.attach_hwnd(hwnd)` on `window.events.shown.wait(timeout=5.0)` using only bounded `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG, 100, ...)`.
-    - Restored untouched clean original `assets/localvoice.png` on `idle` (active states `recording` / `processing` retain full-size internal radial glow) while awaiting user's custom mockup from Desktop copies (`localvoice.png` & `localvoice.ico` copied to `C:\Users\poea1\OneDrive\桌面\`).
-    - Double-launch verified live on packaged `LocalVoicePC.exe`:
-      - Run 1: `VIS=True`, `/api/health` `2480 ms`, `recording` → `idle`, `PORT_18765_FREE=True`.
-      - Run 2: `VIS=True`, `/api/health` `1134 ms`, `recording` → `idle`, `PORT_18765_FREE=True`.
+  - **Flagship 3-State Artworks + Rotational Orb Transitions (Deadlock-Free)** (`src/localvoice_pc/status_icons.py`, `src/localvoice_pc/web/app.js`, `assets/localvoice_*.png`):
+    - Replaced synthetic tinting with user-provided 2000×2000 artworks masked to clean 512×512 transparent Apple squircles (zero black JPEG fringe on light taskbars), bundled in `LocalVoicePC.spec`:
+      - `idle`: `localvoice_idle.png` (Electric Blue aura, tooltip `LocalVoice PC · 待机就绪`)
+      - `recording`: `localvoice_recording.png` (Crimson Red aura, tooltip `LocalVoice PC · 正在录音...`)
+      - `processing`: `localvoice_processing.png` (Golden Amber orb & aura, tooltip `LocalVoice PC · 正在识别处理...`)
+    - Taskbar/tray icon keeps the outer squircle stationary while rotating the circular inner glass orb across 3 prewarmed transition frames (`50ms` each, violet-magenta sweep between Blue ↔ Red, preemptible on any newer state, 0% CPU when steady).
+    - Main Web UI `prismOrbCanvas` synced to the exact same Electric Blue / Magenta-sweep / Crimson Red / Golden Amber palette with a snappy rotational spin impulse (`orb.transitionSpin`) on every state change.
+    - Deadlock-free guarantee preserved: `SetCurrentProcessExplicitAppUserModelID("LocalVoice.PC.Desktop")` before window creation, `attach_hwnd` strictly gated on `window.events.shown.wait(timeout=5.0)`, bounded `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG, 100, ...)` only (zero `SetWindowPos`, zero cross-thread COM `ITaskbarList3`).
+    - 3× consecutive launch stress verification passed on packaged `LocalVoicePC.exe`:
+      - Run 1: `VIS=True`, `/api/health` `2502 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
+      - Run 2: `VIS=True`, `/api/health` `1190 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
+      - Run 3: `VIS=True`, `/api/health` `1183 ms`, `ICON_CYCLE_OK=True`, `PORT_18765_FREE=True`.
   - Icon matched to Android `local-voice-ime` `432x432` **Liquid Prism Orb** (tight-framed inside Apple continuous squircle, multi-size `.ico`, desktop shortcut points to external `assets/localvoice.ico`, tray + header `logo.png`).
 - Security audit & hardening (Claude / OpenAI / Google standards):
   - All 22 live API routes verified (`POST /api/llm/test` `762.1ms / 21.0 tok/s`, Ollama Vulkan `377.3 MB`).
@@ -44,7 +49,7 @@ Updated: 2026-12-23
 - Continuous call mode hardened: `idle_timeout_ms=0` in continuous mode, mic reopen 3× retry, `Right Alt` `0.45s` debounce, `continuous_active` / `last_continuous_event` diagnostics in `/api/state`.
 
 ## Next Version Plan
-1. ~~**托盘 / 任务栏录音红圈指示**~~ ⚠️ 已修复启动死锁并恢复待机干净原图（图标原文件已复制到桌面，待用户提供参考图后按原意重做任务栏视觉效果）。
+1. ~~**托盘 / 任务栏录音状态图标与转场**~~ ✅ 已完成（采用用户 3 张高清原图 + 透明圆角遮罩 + 外框静止内球旋转切换 & 紫粉过渡光晕 + 主界面光球同步配色与旋转脉冲；无死锁设计，连续 3 次冷启动 `VIS=True`、`ICON_CYCLE_OK=True`）。
 2. **软件内统一语音意图路由（`IntentRouter`）**：短词快判 + 本地 `gemma4:e2b`（关思考模式输出白名单 JSON）：
    - 软件内控制：切润色模式/开关、切已下载模型、开关连续通话/调停顿时长、切简易/专业模式（Toast 反馈）。
    - 外部编辑指令：换行、撤回刚才那句、删除上一段、选中文本改写/删除；`发送` / `清空` 放独立开关默认关闭。

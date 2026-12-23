@@ -1,89 +1,74 @@
-"""Unified Liquid Prism internal diffusing-glow icons for Windows 11 taskbar & system tray.
+"""User-artwork state icons with smooth inner-orb rotational transitions (deadlock-free).
 
-Zero-lag architecture:
-- Preserves the exact 100% original assets/localvoice.png silhouette & size (zero
-  shrinkage, identical optical size to neighboring Windows 11 taskbar icons).
-- Fills the entire icon interior with a smooth center-outward diffusing radial glow
-  (illuminating the dark obsidian backdrop all the way to the corners and softly
-  blooming optically through the translucent glass orb). NO outer ring, NO hard border,
-  NO rectangular taskbar progress box, NO corner overlay dot.
-- Calls SetCurrentProcessExplicitAppUserModelID before window creation so Windows 11
-  detaches the running taskbar button from any static .lnk icon cache.
-- Switches window/taskbar HICON via WM_SETICON + SetWindowPos(SWP_FRAMECHANGED)
-  (without stealing focus), and clears ITaskbarList3 progress/overlay cleanly.
-- Reuses cached in-memory Win32 HICON handles (CreateIconFromResourceEx, zero disk
-  writes) for both taskbar and pystray tray icons on a single coalescing worker thread.
+Design:
+- Uses the 3 flagship 512x512 transparent squircle artworks directly:
+  - idle       -> assets/localvoice_idle.png (Electric Blue)
+  - recording  -> assets/localvoice_recording.png (Crimson Red)
+  - processing -> assets/localvoice_processing.png (Golden Amber)
+- On state changes, plays a brief pre-rendered 3-frame rotational transition where the
+  outer obsidian squircle stays stationary while ONLY the circular inner glass orb spins
+  and crossfades (with a soft violet-magenta sweep between Blue and Red).
+- Zero-lag & deadlock-free:
+  - All steady-state & transition HICONs are pre-rendered once in memory via
+    CreateIconFromResourceEx (zero temp .ico files on disk, 0% CPU when idle).
+  - Strictly uses bounded SendMessageTimeoutW(WM_SETICON, ..., SMTO_ABORTIFHUNG, 100) —
+    NO synchronous SetWindowPos, NO cross-thread COM ITaskbarList3.
+  - Preemptible worker thread: any newer state immediately cancels in-flight frames.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import io
+import math
 from pathlib import Path
 import sys
 import threading
 import time
 from typing import Any, Callable
-import uuid
 
 import numpy as np
 from PIL import Image, ImageDraw
 
 VALID_STATES = ("idle", "recording", "processing")
 
-# Win32 TBPFLAG constants for ITaskbarList3::SetProgressState
-TBPF_NOPROGRESS = 0x0
-TBPF_INDETERMINATE = 0x1
-TBPF_NORMAL = 0x2  # Green on Windows 10/11 taskbar
-TBPF_ERROR = 0x4   # Red on Windows 10/11 taskbar
-TBPF_PAUSED = 0x8  # Amber/Yellow on Windows 10/11 taskbar
-
-# Full-interior diffusing radial glow palette (zero outer ring, zero box, zero overlay dot)
-STATE_STYLES: dict[str, dict[str, Any]] = {
+# Steady-state artworks & tooltips
+STATE_STYLES: dict[str, dict[str, str]] = {
     "idle": {
-        "glow_rgb": (34, 218, 102),
-        "bg_strength": 0.64,
-        "bloom_strength": 0.30,
-        "tbp_flag": TBPF_NOPROGRESS,
+        "asset": "localvoice_idle.png",
         "tooltip": "LocalVoice PC · 待机就绪",
     },
     "recording": {
-        "glow_rgb": (255, 38, 52),
-        "bg_strength": 0.92,
-        "bloom_strength": 0.50,
-        "tbp_flag": TBPF_NOPROGRESS,
+        "asset": "localvoice_recording.png",
         "tooltip": "LocalVoice PC · 正在录音...",
     },
     "processing": {
-        "glow_rgb": (255, 168, 22),
-        "bg_strength": 0.74,
-        "bloom_strength": 0.36,
-        "tbp_flag": TBPF_NOPROGRESS,
+        "asset": "localvoice_processing.png",
         "tooltip": "LocalVoice PC · 正在识别处理...",
     },
 }
+
+# Prewarmed transition pairs: 3 quick frames (50ms each = ~150ms crisp spin morph)
+TRANSITION_PAIRS: tuple[tuple[str, str], ...] = (
+    ("idle", "recording"),
+    ("recording", "idle"),
+    ("recording", "processing"),
+    ("processing", "idle"),
+)
+TRANSITION_STEPS: tuple[tuple[float, float], ...] = (
+    (0.25, 22.0),
+    (0.52, 52.0),
+    (0.78, 76.0),
+)
+TRANSITION_FRAME_SEC = 0.05
 
 _WM_SETICON = 0x0080
 _ICON_SMALL = 0
 _ICON_BIG = 1
 _SMTO_ABORTIFHUNG = 0x0002
-_SWP_NOSIZE = 0x0001
-_SWP_NOMOVE = 0x0002
-_SWP_NOZORDER = 0x0004
-_SWP_NOACTIVATE = 0x0010
-_SWP_FRAMECHANGED = 0x0020
-_SWP_REFRESH_ICON_FLAGS = (
-    _SWP_NOSIZE | _SWP_NOMOVE | _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED
-)
 _SM_CXICON = 11
 _SM_CXSMICON = 49
 _ICON_SEND_TIMEOUT_MS = 100
-_TASKBAR_REAPPLY_DELAY_SEC = 0.45
-
-_CLSID_TASKBAR_LIST_STR = "{56FDF344-FD6D-11d0-958A-006097C9A090}"
-_IID_ITASKBAR_LIST3_STR = "{EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF}"
-_COINIT_APARTMENTTHREADED = 0x2
-_CLSCTX_INPROC_SERVER = 0x1
 
 
 def normalize_icon_state(state: str | None) -> str:
@@ -95,12 +80,8 @@ def get_state_tooltip(state: str | None) -> str:
     return STATE_STYLES[normalize_icon_state(state)]["tooltip"]
 
 
-def get_state_tbp_flag(state: str | None) -> int:
-    return int(STATE_STYLES[normalize_icon_state(state)]["tbp_flag"])
-
-
 def set_process_app_user_model_id(app_id: str = "LocalVoice.PC.Desktop") -> bool:
-    """Assign explicit AppUserModelID so Windows 11 renders live WM_SETICON on the taskbar."""
+    """Assign explicit AppUserModelID before window creation for live Windows 11 taskbar icons."""
     if sys.platform != "win32":
         return False
     try:
@@ -115,122 +96,131 @@ def set_process_app_user_model_id(app_id: str = "LocalVoice.PC.Desktop") -> bool
         return False
 
 
-def _crop_and_square(img: Image.Image) -> Image.Image:
-    rgba = img.convert("RGBA")
-    bbox = rgba.getbbox()
-    if bbox is not None:
-        rgba = rgba.crop(bbox)
-    w, h = rgba.size
-    if w == h:
-        return rgba
-    side = max(w, h)
-    canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-    canvas.paste(rgba, ((side - w) // 2, (side - h) // 2), rgba)
-    return canvas
+def _asset_candidates(filename: str) -> list[Path]:
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "assets" / filename)
+    candidates.append(Path(__file__).resolve().parents[2] / "assets" / filename)
+    return candidates
 
 
 def load_base_icon_image() -> Image.Image:
-    """Locate the original Liquid Prism icon preserving its exact framing & size."""
-    meipass = getattr(sys, "_MEIPASS", None)
-    candidates: list[Path] = []
-    if meipass:
-        mp = Path(meipass) / "assets"
-        candidates.extend([mp / "localvoice.png", mp / "localvoice.ico"])
-    repo_assets = Path(__file__).resolve().parents[2] / "assets"
-    candidates.extend([repo_assets / "localvoice.png", repo_assets / "localvoice.ico"])
+    """Locate the primary Liquid Prism idle artwork preserving exact 512x512 RGBA framing."""
+    for name in ("localvoice_idle.png", "localvoice.png", "localvoice.ico"):
+        for cand in _asset_candidates(name):
+            if cand.exists():
+                try:
+                    with Image.open(cand) as opened:
+                        return opened.convert("RGBA")
+                except Exception:
+                    pass
 
-    for cand in candidates:
+    size = 256
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=56, fill=(14, 18, 34, 255))
+    draw.ellipse((56, 56, size - 56, size - 56), outline=(56, 189, 248, 230), width=12)
+    return img
+
+
+def load_state_icon_image(state: str | None) -> Image.Image:
+    """Load the dedicated transparent RGBA artwork for idle / recording / processing."""
+    norm = normalize_icon_state(state)
+    asset_name = STATE_STYLES[norm]["asset"]
+    for cand in _asset_candidates(asset_name):
         if cand.exists():
             try:
                 with Image.open(cand) as opened:
                     return opened.convert("RGBA")
             except Exception:
                 pass
-
-    # Programmatic fallback matching standard 16/512 framing.
-    size = 256
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=56, fill=(14, 18, 34, 255))
-    draw.ellipse((56, 56, size - 56, size - 56), outline=(52, 232, 108, 230), width=12)
-    return img
-
-
-def _render_internal_glow_icon(
-    base_icon: Image.Image,
-    state: str,
-    size: int,
-    *,
-    variant: str = "taskbar",
-) -> Image.Image:
-    """Keep idle completely untouched; apply internal radial glow for active states."""
-    norm_state = normalize_icon_state(state)
-    target_size = max(16, int(size))
-    canvas_size = 256
-
-    src = base_icon.convert("RGBA")
-    if norm_state == "idle":
-        return src.resize((target_size, target_size), Image.Resampling.LANCZOS) if src.size != (target_size, target_size) else src.copy()
-
-    style = STATE_STYLES[norm_state]
-    if src.size != (canvas_size, canvas_size):
-        src = src.resize((canvas_size, canvas_size), Image.Resampling.LANCZOS)
-
-    arr = np.array(src, dtype=np.float32) / 255.0
-    rgb = arr[:, :, :3]
-    alpha = arr[:, :, 3]  # Preserve exact original silhouette & size
-
-    lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
-
-    coords = np.arange(canvas_size, dtype=np.float32) + 0.5
-    center = canvas_size * 0.5
-    yy, xx = np.meshgrid(coords, coords, indexing="ij")
-    r = np.hypot(xx - center, yy - center)
-
-    g_core = np.exp(-((r / 106.0) ** 1.6))
-    g_fill = 0.34 + 0.66 * np.exp(-((r / 138.0) ** 1.75))
-
-    bg_strength = float(style["bg_strength"])
-    bloom_strength = float(style["bloom_strength"])
-    if variant == "tray":
-        bg_strength = min(1.0, bg_strength * 1.08)
-
-    glow_vec = np.array(style["glow_rgb"], dtype=np.float32) / 255.0
-
-    # Layer 1: Illuminate dark obsidian interior & deep shadows all the way to the corners.
-    dark_mask = np.clip(1.0 - lum * 1.4, 0.0, 1.0) ** 1.15
-    bg_glow = glow_vec * (bg_strength * g_fill[:, :, None])
-    out = (
-        rgb * (1.0 - 0.55 * dark_mask[:, :, None] * bg_strength)
-        + bg_glow * (0.28 + 0.72 * dark_mask[:, :, None])
-    )
-
-    # Layer 2: Soft translucent optical Screen bloom radiating through the glass orb.
-    bloom = np.clip(glow_vec * (bloom_strength * g_core[:, :, None]), 0.0, 1.0)
-    out = 1.0 - (1.0 - np.clip(out, 0.0, 1.0)) * (1.0 - bloom)
-
-    out_rgba = np.empty((canvas_size, canvas_size, 4), dtype=np.float32)
-    out_rgba[:, :, :3] = np.clip(out, 0.0, 1.0)
-    out_rgba[:, :, 3] = alpha
-    result = Image.fromarray(np.rint(out_rgba * 255.0).astype(np.uint8), mode="RGBA")
-
-    if target_size != canvas_size:
-        result = result.resize((target_size, target_size), Image.Resampling.LANCZOS)
-    return result
+    return load_base_icon_image()
 
 
 def render_status_icon(
-    base_icon: Image.Image,
+    base_icon: Image.Image | None,
     state: str,
     size: int,
     *,
     variant: str = "taskbar",
 ) -> Image.Image:
-    """Render the full-size Liquid Prism icon filled with a diffusing radial status glow."""
-    return _render_internal_glow_icon(base_icon, state, size, variant=variant)
+    """Render the dedicated state artwork cleanly resized to (size, size) RGBA."""
+    del variant  # Dedicated full-size artwork fits both taskbar & tray cleanly.
+    target_size = max(16, int(size))
+    src = (load_state_icon_image(state) if base_icon is None else base_icon).convert("RGBA")
+    if src.size != (target_size, target_size):
+        src = src.resize((target_size, target_size), Image.Resampling.LANCZOS)
+    return src.copy()
 
 
-# ==================== Win32 HICON & ITaskbarList3 Helpers (64-bit safe) ====================
+def _make_orb_mask(size: int, inner_ratio: float = 0.72, outer_ratio: float = 0.80) -> np.ndarray:
+    """Feathered circular mask isolating the inner glass orb while keeping outer squircle static."""
+    coords = np.arange(size, dtype=np.float32) + 0.5
+    center = size * 0.5
+    yy, xx = np.meshgrid(coords, coords, indexing="ij")
+    r = np.hypot(xx - center, yy - center) / max(1.0, center)
+    span = max(1e-3, outer_ratio - inner_ratio)
+    return np.clip((outer_ratio - r) / span, 0.0, 1.0)
+
+
+def render_transition_frame(
+    src_img: Image.Image,
+    dst_img: Image.Image,
+    progress: float,
+    size: int,
+    *,
+    angle_deg: float = 0.0,
+    magenta_boost: bool = False,
+) -> Image.Image:
+    """Render a mid-transition frame: stationary squircle + rotating inner orb + smooth crossfade."""
+    target_size = max(16, int(size))
+    work_size = max(target_size, 128)
+    t = max(0.0, min(1.0, float(progress)))
+    smooth_t = t * t * (3.0 - 2.0 * t)
+
+    src = src_img.convert("RGBA").resize((work_size, work_size), Image.Resampling.LANCZOS)
+    dst = dst_img.convert("RGBA").resize((work_size, work_size), Image.Resampling.LANCZOS)
+
+    src_arr = np.array(src, dtype=np.float32) / 255.0
+    dst_arr = np.array(dst, dtype=np.float32) / 255.0
+    outer_alpha = np.maximum(src_arr[:, :, 3], dst_arr[:, :, 3])
+
+    # Stationary squircle crossfade
+    base_rgb = src_arr[:, :, :3] * (1.0 - smooth_t) + dst_arr[:, :, :3] * smooth_t
+
+    # Rotate ONLY the inner glass orb region
+    src_rot = src.rotate(angle_deg, resample=Image.Resampling.BICUBIC, expand=False)
+    dst_rot = dst.rotate(angle_deg - 90.0, resample=Image.Resampling.BICUBIC, expand=False)
+    src_rot_rgb = np.array(src_rot, dtype=np.float32)[:, :, :3] / 255.0
+    dst_rot_rgb = np.array(dst_rot, dtype=np.float32)[:, :, :3] / 255.0
+    orb_rgb = src_rot_rgb * (1.0 - smooth_t) + dst_rot_rgb * smooth_t
+
+    mask = _make_orb_mask(work_size)[:, :, None]
+    out_rgb = base_rgb * (1.0 - mask) + orb_rgb * mask
+
+    # Optional brief violet-magenta sweep matching the reference video between Blue <-> Red
+    if magenta_boost:
+        pulse = math.sin(math.pi * t) * 0.24
+        coords = np.arange(work_size, dtype=np.float32) + 0.5
+        center = work_size * 0.5
+        yy, xx = np.meshgrid(coords, coords, indexing="ij")
+        r = np.hypot(xx - center, yy - center) / max(1.0, center)
+        halo = np.exp(-((r / 0.72) ** 2.2)) * pulse
+        mag_vec = np.array([0.91, 0.36, 0.96], dtype=np.float32)
+        bloom = np.clip(mag_vec * halo[:, :, None], 0.0, 1.0)
+        out_rgb = 1.0 - (1.0 - np.clip(out_rgb, 0.0, 1.0)) * (1.0 - bloom)
+
+    out_rgba = np.empty((work_size, work_size, 4), dtype=np.float32)
+    out_rgba[:, :, :3] = np.clip(out_rgb, 0.0, 1.0)
+    out_rgba[:, :, 3] = outer_alpha
+    img = Image.fromarray(np.rint(out_rgba * 255.0).astype(np.uint8), mode="RGBA")
+    if target_size != work_size:
+        img = img.resize((target_size, target_size), Image.Resampling.LANCZOS)
+    return img
+
+
+# ==================== Win32 HICON Helpers (64-bit safe, strictly bounded) ====================
 
 _WIN32_READY = False
 _USER32: Any = None
@@ -273,16 +263,6 @@ def _init_win32() -> bool:
             ctypes.POINTER(ctypes.c_size_t),
         ]
         user32.SendMessageTimeoutW.restype = ctypes.c_size_t
-        user32.SetWindowPos.argtypes = [
-            wintypes.HWND,
-            wintypes.HWND,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            wintypes.UINT,
-        ]
-        user32.SetWindowPos.restype = wintypes.BOOL
 
         _CTYPES = ctypes
         _WINTYPES = wintypes
@@ -334,7 +314,7 @@ def destroy_hicon(hicon: int) -> None:
 
 
 def apply_window_hicons(hwnd: int, hicon_big: int, hicon_small: int) -> bool:
-    """Apply ICON_BIG/ICON_SMALL via bounded SendMessageTimeoutW (never blocks UI thread)."""
+    """Apply ICON_BIG/ICON_SMALL via bounded SendMessageTimeoutW (zero deadlock risk)."""
     if not hwnd or not _init_win32():
         return False
     ok = False
@@ -367,159 +347,6 @@ def apply_window_hicons(hwnd: int, hicon_big: int, hicon_small: int) -> bool:
     return ok
 
 
-class _Win32TaskbarBridge:
-    """Pure-ctypes COM ITaskbarList3 wrapper (must be initialized/used/closed on one thread)."""
-
-    def __init__(self) -> None:
-        self._ole32: Any = None
-        self._ptr: Any = None
-        self._com_initialized = False
-        self._release: Any = None
-        self._set_progress_value: Any = None
-        self._set_progress_state: Any = None
-        self._set_overlay_icon: Any = None
-
-    def init(self) -> bool:
-        if self._ptr is not None:
-            return True
-        if sys.platform != "win32":
-            return False
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            class _GUID(ctypes.Structure):
-                _fields_ = [
-                    ("Data1", wintypes.DWORD),
-                    ("Data2", wintypes.WORD),
-                    ("Data3", wintypes.WORD),
-                    ("Data4", ctypes.c_ubyte * 8),
-                ]
-
-            def _make_guid(guid_str: str) -> _GUID:
-                return _GUID.from_buffer_copy(uuid.UUID(guid_str).bytes_le)
-
-            ole32 = ctypes.WinDLL("ole32", use_last_error=True)
-            ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
-            ole32.CoInitializeEx.restype = ctypes.c_long
-            ole32.CoCreateInstance.argtypes = [
-                ctypes.POINTER(_GUID),
-                ctypes.c_void_p,
-                wintypes.DWORD,
-                ctypes.POINTER(_GUID),
-                ctypes.POINTER(ctypes.c_void_p),
-            ]
-            ole32.CoCreateInstance.restype = ctypes.c_long
-            ole32.CoUninitialize.argtypes = []
-            ole32.CoUninitialize.restype = None
-
-            hr_com = ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
-            # S_OK (0) or S_FALSE (1) both require a matching CoUninitialize.
-            # RPC_E_CHANGED_MODE (0x80010106) means already initialized on this thread.
-            if hr_com in (0, 1):
-                self._com_initialized = True
-            self._ole32 = ole32
-
-            clsid = _make_guid(_CLSID_TASKBAR_LIST_STR)
-            iid = _make_guid(_IID_ITASKBAR_LIST3_STR)
-            ptr = ctypes.c_void_p()
-            hr = ole32.CoCreateInstance(
-                ctypes.byref(clsid),
-                None,
-                _CLSCTX_INPROC_SERVER,
-                ctypes.byref(iid),
-                ctypes.byref(ptr),
-            )
-            if hr != 0 or not ptr.value:
-                self.close()
-                return False
-
-            vtable = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-            release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtable[2])
-            hr_init_fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtable[3])
-            set_progress_value = ctypes.WINFUNCTYPE(
-                ctypes.c_long,
-                ctypes.c_void_p,
-                wintypes.HWND,
-                ctypes.c_uint64,
-                ctypes.c_uint64,
-            )(vtable[9])
-            set_progress_state = ctypes.WINFUNCTYPE(
-                ctypes.c_long,
-                ctypes.c_void_p,
-                wintypes.HWND,
-                ctypes.c_int,
-            )(vtable[10])
-            set_overlay_icon = ctypes.WINFUNCTYPE(
-                ctypes.c_long,
-                ctypes.c_void_p,
-                wintypes.HWND,
-                wintypes.HICON,
-                wintypes.LPCWSTR,
-            )(vtable[18])
-
-            self._ptr = ptr
-            self._release = release
-            self._set_progress_value = set_progress_value
-            self._set_progress_state = set_progress_state
-            self._set_overlay_icon = set_overlay_icon
-
-            hr2 = hr_init_fn(ptr)
-            if hr2 != 0:
-                self.close()
-                return False
-            return True
-        except Exception:
-            self.close()
-            return False
-
-    def apply(self, hwnd: int, tbp_flag: int, description: str = "") -> bool:
-        """Apply taskbar progress backlight color and ensure no corner overlay dot is shown."""
-        if not hwnd:
-            return False
-        if self._ptr is None and not self.init():
-            return False
-        try:
-            hr_state = self._set_progress_state(self._ptr, hwnd, int(tbp_flag))
-            hr_val = 0
-            if tbp_flag != TBPF_NOPROGRESS:
-                hr_val = self._set_progress_value(self._ptr, hwnd, 100, 100)
-            hr_ov = self._set_overlay_icon(self._ptr, hwnd, 0, "")
-            return hr_state == 0 and hr_val == 0 and hr_ov == 0
-        except Exception:
-            return False
-
-    def clear(self, hwnd: int) -> None:
-        if not hwnd or self._ptr is None:
-            return
-        try:
-            self._set_progress_state(self._ptr, hwnd, TBPF_NOPROGRESS)
-            self._set_overlay_icon(self._ptr, hwnd, 0, "")
-        except Exception:
-            pass
-
-    def close(self) -> None:
-        ptr = self._ptr
-        release = self._release
-        self._ptr = None
-        self._release = None
-        self._set_progress_value = None
-        self._set_progress_state = None
-        self._set_overlay_icon = None
-        if ptr is not None and release is not None:
-            try:
-                release(ptr)
-            except Exception:
-                pass
-        if self._com_initialized and self._ole32 is not None:
-            try:
-                self._ole32.CoUninitialize()
-            except Exception:
-                pass
-        self._com_initialized = False
-        self._ole32 = None
-
-
 @dataclass
 class StatusIconBundle:
     state: str
@@ -527,12 +354,19 @@ class StatusIconBundle:
     tray_img: Image.Image
     hicon_big: int
     hicon_small: int
-    tbp_flag: int
     tooltip: str
 
 
+@dataclass
+class _TransitionFrame:
+    taskbar_img: Image.Image
+    tray_img: Image.Image
+    hicon_big: int
+    hicon_small: int
+
+
 class StatusIconController:
-    """Caches halo status icons & HICONs and updates taskbar (HICON + ITaskbarList3) & tray."""
+    """Prewarms 3 user artworks + rotational transition frames; switches via bounded WM_SETICON."""
 
     def __init__(
         self,
@@ -540,33 +374,36 @@ class StatusIconController:
         *,
         create_hicons: bool | None = None,
         window_applier: Callable[[int, int, int], Any] | None = None,
-        taskbar_applier: Callable[[int, int, str], Any] | None = None,
+        enable_transitions: bool = True,
     ) -> None:
-        self._base_icon = _crop_and_square(base_icon) if base_icon is not None else None
+        self._override_base = base_icon.convert("RGBA") if base_icon is not None else None
         self._use_hicons = (sys.platform == "win32") if create_hicons is None else bool(create_hicons)
         self._window_applier = window_applier or apply_window_hicons
-        self._taskbar_applier = taskbar_applier
+        self._enable_transitions = bool(enable_transitions)
         self._big_size, self._small_size = get_native_icon_sizes()
 
         self._cache_lock = threading.Lock()
+        self._state_src: dict[str, Image.Image] = {}
         self._bundles: dict[str, StatusIconBundle] = {}
+        self._transitions: dict[tuple[str, str], list[_TransitionFrame]] = {}
 
         self._cond = threading.Condition()
         self._pending_state: str = "idle"
         self._desired_version: int = 0
         self._applied_tuple: tuple[str, int, bool] | None = None
-        self._reapply_at: float | None = None
-        self._last_hwnd_seen: int = 0
+        self._last_state: str | None = None
         self._hwnd: int = 0
         self._tray_icon: Any = None
         self._closed: bool = False
         self._worker: threading.Thread | None = None
         self._prewarm_thread: threading.Thread | None = None
 
-    def _ensure_base_icon(self) -> Image.Image:
-        if self._base_icon is None:
-            self._base_icon = load_base_icon_image().resize((256, 256), Image.Resampling.LANCZOS)
-        return self._base_icon
+    def _get_src_image(self, norm_state: str) -> Image.Image:
+        img = self._state_src.get(norm_state)
+        if img is None:
+            img = self._override_base if self._override_base is not None else load_state_icon_image(norm_state)
+            self._state_src[norm_state] = img
+        return img
 
     def get_bundle(self, state: str | None) -> StatusIconBundle:
         norm = normalize_icon_state(state)
@@ -574,9 +411,9 @@ class StatusIconController:
             existing = self._bundles.get(norm)
             if existing is not None:
                 return existing
-            base = self._ensure_base_icon()
-            taskbar_img = render_status_icon(base, norm, self._big_size, variant="taskbar")
-            tray_img = render_status_icon(base, norm, self._small_size, variant="tray")
+            src = self._get_src_image(norm)
+            taskbar_img = render_status_icon(src, norm, self._big_size, variant="taskbar")
+            tray_img = render_status_icon(src, norm, self._small_size, variant="tray")
             hicon_big = create_hicon_from_image(taskbar_img) if self._use_hicons else 0
             hicon_small = create_hicon_from_image(tray_img) if self._use_hicons else 0
             bundle = StatusIconBundle(
@@ -585,11 +422,51 @@ class StatusIconController:
                 tray_img=tray_img,
                 hicon_big=hicon_big,
                 hicon_small=hicon_small,
-                tbp_flag=get_state_tbp_flag(norm),
                 tooltip=get_state_tooltip(norm),
             )
             self._bundles[norm] = bundle
             return bundle
+
+    def _get_cached_transition_frames(self, src_state: str, dst_state: str) -> list[_TransitionFrame]:
+        if not self._enable_transitions:
+            return []
+        with self._cache_lock:
+            return list(self._transitions.get((src_state, dst_state), ()))
+
+    def _build_transition_pair(self, src_state: str, dst_state: str) -> None:
+        with self._cache_lock:
+            if self._closed or (src_state, dst_state) in self._transitions:
+                return
+            src_img = self._get_src_image(src_state)
+            dst_img = self._get_src_image(dst_state)
+
+        magenta = {src_state, dst_state} == {"idle", "recording"}
+        frames: list[_TransitionFrame] = []
+        for progress, angle in TRANSITION_STEPS:
+            if self._closed:
+                break
+            tb = render_transition_frame(
+                src_img, dst_img, progress, self._big_size, angle_deg=angle, magenta_boost=magenta
+            )
+            tr = render_transition_frame(
+                src_img, dst_img, progress, self._small_size, angle_deg=angle, magenta_boost=magenta
+            )
+            h_big = create_hicon_from_image(tb) if self._use_hicons else 0
+            h_small = create_hicon_from_image(tr) if self._use_hicons else 0
+            frames.append(
+                _TransitionFrame(taskbar_img=tb, tray_img=tr, hicon_big=h_big, hicon_small=h_small)
+            )
+
+        with self._cache_lock:
+            if self._closed or (src_state, dst_state) in self._transitions:
+                if self._use_hicons:
+                    for f in frames:
+                        if f.hicon_big:
+                            destroy_hicon(f.hicon_big)
+                        if f.hicon_small and f.hicon_small != f.hicon_big:
+                            destroy_hicon(f.hicon_small)
+                return
+            self._transitions[(src_state, dst_state)] = frames
 
     def prewarm_async(self) -> None:
         with self._cache_lock:
@@ -604,6 +481,14 @@ class StatusIconController:
                         self.get_bundle(st)
                     except Exception:
                         pass
+                if self._enable_transitions:
+                    for src_st, dst_st in TRANSITION_PAIRS:
+                        if self._closed:
+                            return
+                        try:
+                            self._build_transition_pair(src_st, dst_st)
+                        except Exception:
+                            pass
 
             t = threading.Thread(target=_warm, daemon=True, name="localvoice-icon-prewarm")
             self._prewarm_thread = t
@@ -619,17 +504,10 @@ class StatusIconController:
             self._worker.start()
 
     def attach_hwnd(self, hwnd: int) -> None:
-        new_hwnd = int(hwnd or 0)
         with self._cond:
             if self._closed:
                 return
-            changed = new_hwnd != self._hwnd
-            self._hwnd = new_hwnd
-            if new_hwnd:
-                self._last_hwnd_seen = new_hwnd
-                if changed:
-                    # One-shot re-apply after Explorer registers the taskbar button.
-                    self._reapply_at = time.monotonic() + _TASKBAR_REAPPLY_DELAY_SEC
+            self._hwnd = int(hwnd or 0)
             self._desired_version += 1
             self._ensure_worker_locked()
             self._cond.notify_all()
@@ -653,6 +531,30 @@ class StatusIconController:
             self._ensure_worker_locked()
             self._cond.notify_all()
 
+    def _apply_targets(
+        self,
+        hwnd: int,
+        tray: Any,
+        hicon_big: int,
+        hicon_small: int,
+        tray_img: Image.Image,
+        tooltip: str,
+    ) -> None:
+        if hwnd:
+            try:
+                self._window_applier(hwnd, hicon_big, hicon_small)
+            except Exception:
+                pass
+        if tray is not None:
+            try:
+                if hasattr(tray, "apply_cached_icon"):
+                    tray.apply_cached_icon(hicon_small, tooltip, tray_img)
+                else:
+                    tray.icon = tray_img
+                    tray.title = tooltip
+            except Exception:
+                pass
+
     def _worker_loop(self) -> None:
         while True:
             with self._cond:
@@ -663,20 +565,39 @@ class StatusIconController:
                     key = (state, hwnd, tray is not None)
                     if key != self._applied_tuple and (hwnd or tray is not None):
                         break
-                    if self._reapply_at is not None and hwnd:
-                        remaining = self._reapply_at - time.monotonic()
-                        if remaining <= 0:
-                            self._reapply_at = None
-                            break
-                        self._cond.wait(timeout=remaining)
-                        continue
                     self._cond.wait()
                 if self._closed:
                     return
                 state = self._pending_state
+                prev_state = self._last_state
                 hwnd = self._hwnd
                 tray = self._tray_icon
+                version = self._desired_version
                 key = (state, hwnd, tray is not None)
+
+            # Play prewarmed rotational transition frames (preemptible on any newer state).
+            if prev_state is not None and prev_state != state:
+                frames = self._get_cached_transition_frames(prev_state, state)
+                tooltip = get_state_tooltip(state)
+                preempted = False
+                for frame in frames:
+                    self._apply_targets(
+                        hwnd, tray, frame.hicon_big, frame.hicon_small, frame.tray_img, tooltip
+                    )
+                    with self._cond:
+                        if self._closed:
+                            return
+                        if self._desired_version != version:
+                            preempted = True
+                            break
+                        self._cond.wait(timeout=TRANSITION_FRAME_SEC)
+                        if self._closed:
+                            return
+                        if self._desired_version != version:
+                            preempted = True
+                            break
+                if preempted:
+                    continue
 
             try:
                 bundle = self.get_bundle(state)
@@ -685,29 +606,13 @@ class StatusIconController:
                     self._applied_tuple = key
                 continue
 
-            if hwnd:
-                try:
-                    self._window_applier(hwnd, bundle.hicon_big, bundle.hicon_small)
-                except Exception:
-                    pass
-                if self._taskbar_applier is not None:
-                    try:
-                        self._taskbar_applier(hwnd, bundle.tbp_flag, bundle.tooltip)
-                    except Exception:
-                        pass
-
-            if tray is not None:
-                try:
-                    if hasattr(tray, "apply_cached_icon"):
-                        tray.apply_cached_icon(bundle.hicon_small, bundle.tooltip, bundle.tray_img)
-                    else:
-                        tray.icon = bundle.tray_img
-                        tray.title = bundle.tooltip
-                except Exception:
-                    pass
+            self._apply_targets(
+                hwnd, tray, bundle.hicon_big, bundle.hicon_small, bundle.tray_img, bundle.tooltip
+            )
 
             with self._cond:
                 self._applied_tuple = key
+                self._last_state = state
 
     def close(self) -> None:
         with self._cond:
@@ -716,7 +621,6 @@ class StatusIconController:
             self._closed = True
             self._hwnd = 0
             self._tray_icon = None
-            self._reapply_at = None
             worker = self._worker
             self._cond.notify_all()
 
@@ -730,13 +634,22 @@ class StatusIconController:
         with self._cache_lock:
             bundles = list(self._bundles.values())
             self._bundles.clear()
+            all_frames = [f for seq in self._transitions.values() for f in seq]
+            self._transitions.clear()
+            self._state_src.clear()
 
         if self._use_hicons:
+            destroyed: set[int] = set()
             for bundle in bundles:
-                if bundle.hicon_big:
-                    destroy_hicon(bundle.hicon_big)
-                if bundle.hicon_small and bundle.hicon_small != bundle.hicon_big:
-                    destroy_hicon(bundle.hicon_small)
+                for h in (bundle.hicon_big, bundle.hicon_small):
+                    if h and h not in destroyed:
+                        destroy_hicon(h)
+                        destroyed.add(h)
+            for frame in all_frames:
+                for h in (frame.hicon_big, frame.hicon_small):
+                    if h and h not in destroyed:
+                        destroy_hicon(h)
+                        destroyed.add(h)
 
 
 def create_tray_icon(

@@ -9,6 +9,9 @@ datas = [
     (str(ROOT / 'src' / 'localvoice_pc' / 'qwen3_17b_worker.py'), 'localvoice_pc'),
     (str(ROOT / 'assets' / 'localvoice.ico'), 'assets'),
     (str(ROOT / 'assets' / 'localvoice.png'), 'assets'),
+    (str(ROOT / 'assets' / 'localvoice_idle.png'), 'assets'),
+    (str(ROOT / 'assets' / 'localvoice_recording.png'), 'assets'),
+    (str(ROOT / 'assets' / 'localvoice_processing.png'), 'assets'),
 ]
 vulkan_dir = ROOT / 'vendor' / 'vulkan_runtime'
 if vulkan_dir.is_dir():
