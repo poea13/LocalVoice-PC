@@ -325,4 +325,5 @@ def test_web_transparent_circular_orbs_have_clean_alpha() -> None:
             assert rgba.getpixel((0, 0))[3] == 0
             assert rgba.getpixel((511, 0))[3] == 0
             assert rgba.getpixel((4, 256))[3] == 0
+            assert rgba.getpixel((256, 46))[3] > 15, f"{name} missing luminous outer halo at (256, 46)"
             assert rgba.getpixel((256, 256))[3] == 255

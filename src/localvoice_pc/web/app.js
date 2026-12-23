@@ -836,7 +836,7 @@
       img.onload = () => {
         orb.imgReady[key] = true;
       };
-      img.src = `orb_${key}.png`;
+      img.src = `orb_${key}.png?v=5`;
       orb.images[key] = img;
     }
     resizeOrbCanvas();
@@ -983,21 +983,21 @@
     const stateAdj = st === 'canceling' ? -0.03 : st === 'processing' ? 0.02 : 0;
     const r = baseR * (1 + idleBreath + voiceExpand + stateAdj);
 
-    // 1. Subtle luminous ambient halo behind floating transparent glass sphere
-    const glowR = minDim * (0.46 + orb.listeningBlend * (0.02 + orb.smoothLevel * 0.05) + orb.procBlend * 0.02);
-    const glow = ctx.createRadialGradient(cx, cy, minDim * 0.14, cx, cy, glowR);
+    // 1. Rich breathing ambient aura behind the halo-inclusive transparent glass sphere
+    const glowR = minDim * (0.49 + orb.listeningBlend * (0.02 + orb.smoothLevel * 0.04) + orb.procBlend * 0.02);
+    const glow = ctx.createRadialGradient(cx, cy, minDim * 0.16, cx, cy, glowR);
     if (st === 'canceling') {
-      glow.addColorStop(0, 'rgba(251,113,133,0.28)');
-      glow.addColorStop(0.58, 'rgba(245,158,11,0.10)');
+      glow.addColorStop(0, 'rgba(251,113,133,0.38)');
+      glow.addColorStop(0.58, 'rgba(245,158,11,0.14)');
     } else {
-      const idleInner = isLight ? [10, 132, 255, 0.18] : [56, 189, 248, 0.24];
-      const idleMid = isLight ? [59, 130, 246, 0.07] : [107, 91, 255, 0.10];
-      const magInner = [236, 59, 154, 0.28];
-      const magMid = [168, 85, 247, 0.12];
-      const recInner = isLight ? [239, 68, 68, 0.24] : [255, 36, 56, 0.32];
-      const recMid = isLight ? [225, 29, 72, 0.09] : [190, 18, 60, 0.13];
-      const procInner = isLight ? [245, 158, 11, 0.24] : [252, 211, 77, 0.30];
-      const procMid = [217, 119, 6, 0.11];
+      const idleInner = isLight ? [10, 132, 255, 0.24] : [36, 172, 255, 0.42];
+      const idleMid = isLight ? [59, 130, 246, 0.09] : [56, 130, 255, 0.16];
+      const magInner = isLight ? [236, 59, 154, 0.28] : [236, 59, 154, 0.44];
+      const magMid = isLight ? [168, 85, 247, 0.10] : [168, 85, 247, 0.18];
+      const recInner = isLight ? [239, 68, 68, 0.28] : [255, 36, 56, 0.48];
+      const recMid = isLight ? [225, 29, 72, 0.11] : [190, 18, 60, 0.20];
+      const procInner = isLight ? [245, 158, 11, 0.28] : [252, 200, 56, 0.44];
+      const procMid = isLight ? [217, 119, 6, 0.11] : [217, 119, 6, 0.18];
 
       const rb = Math.max(0, Math.min(1, orb.recBlend));
       const pb = Math.max(0, Math.min(1, orb.procBlend));
@@ -1057,9 +1057,10 @@
     // 2. Voice-driven concentric ripple rings (crimson-pink originating cleanly at sphere rim)
     if (st === 'listening' || orb.listeningBlend > 0.04) {
       const rippleBase = (orb.phase / TWO_PI) % 1;
+      const orbSizeRef = minDim * 0.88;
       for (let i = 0; i < 3; i++) {
         const p = (rippleBase + i * 0.333) % 1;
-        const startR = minDim * 0.68 * 0.46;
+        const startR = orbSizeRef * 0.375;
         const endR = minDim * 0.49;
         const rr = startR + p * (endR - startR);
         const alpha = Math.max(0, Math.min(0.76, (1 - p) * (0.28 + orb.smoothLevel * 0.48) * orb.listeningBlend));
@@ -1075,12 +1076,12 @@
       }
     }
 
-    // 3. Truly transparent floating circular glass sphere (true browser GPU 60 FPS!)
+    // 3. Halo-inclusive transparent circular glass sphere (true browser GPU 60 FPS!)
     const transU = orb.transDur > 0 ? Math.min(1, orb.transElapsed / orb.transDur) : 1;
     const isTransitioning = transU < 1 && orb.transFrom !== orb.transTo;
     const e = appleEaseInOut(transU);
 
-    const orbSize = minDim * 0.68;
+    const orbSize = minDim * 0.88;
     const halfOrb = orbSize / 2;
 
     const fromKey = orb.transFrom;

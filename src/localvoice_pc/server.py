@@ -1149,7 +1149,7 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
     async def index():
         index_path = WEB_DIR / "index.html"
         if index_path.exists():
-            return FileResponse(index_path)
+            return FileResponse(index_path, headers={"Cache-Control": "no-store"})
         return JSONResponse({"ok": True, "service": "LocalVoice PC", "message": "web/index.html not found"})
 
     @app.get("/{asset_path:path}")
@@ -1162,7 +1162,7 @@ def create_app(controller: VoiceController | None = None, *, enable_hotkeys: boo
         candidate = (root / asset_path).resolve()
         if not candidate.is_relative_to(root) or not candidate.is_file():
             raise HTTPException(status_code=404, detail="Asset not found")
-        return FileResponse(candidate)
+        return FileResponse(candidate, headers={"Cache-Control": "no-store"})
 
     return app
 
